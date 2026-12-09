@@ -1,0 +1,302 @@
+import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
+
+type Page = "chat" | "tasks" | "approvals" | "memory" | "integrations" | "devices" | "settings";
+type Message = { role: "user" | "assistant"; content: string };
+type ApiEnvelope<T> = { success: boolean; data?: T; error?: { code: string; message: string } };
+type Task = { id: string; objective: string; status: string; created_at?: string; plan: { summary?: string; steps?: Array<{ title: string; description: string; risk: string; environment: string; requiresApproval: boolean }> }; pause_reason?: string };
+type Memory = { id: string; category: string; content: string; importance: number; updatedAt: string };
+type Approval = { id: string; task_id: string; action_hash: string; title: string; description: string; proposed_action?: string; risk_level: string; expires_at: string };
+type Status = { identity: { name: string; version: string }; routingMode: string; providers: Array<{ id: string; name: string; model: string; configured: boolean; enabled: boolean }>; capabilities: Record<string, boolean | string> };
+
+const API_URL = (import.meta.env.VITE_KAAL_API_URL as string | undefined) ?? "http://localhost:3001";
+const nav: Array<{ id: Page; label: string; icon: string }> = [
+  { id: "chat", label: "Assistant", icon: "✳" },
+  { id: "tasks", label: "Tasks", icon: "◫" },
+  { id: "approvals", label: "Approvals", icon: "◇" },
+  { id: "memory", label: "Memory", icon: "⌘" },
+  { id: "integrations", label: "Integrations", icon: "⟡" },
+  { id: "devices", label: "Devices", icon: "▣" },
+  { id: "settings", label: "Settings", icon: "⚙" }
+];
+
+function useKaalApi(token: string) {
+  return useCallback(async <T,>(path: string, init: RequestInit = {}): Promise<T> => {
+    const response = await fetch(`${API_URL}/api/v1${path}`, {
+      ...init,
+      headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}), ...(init.headers ?? {}) }
+    });
+    const payload = await response.json() as ApiEnvelope<T>;
+    if (!response.ok || !payload.success) throw new Error(payload.error?.message ?? `Request failed (${response.status})`);
+    return payload.data as T;
+  }, [token]);
+}
+
+function App() {
+  const [token, setToken] = useState(() => sessionStorage.getItem("kaal-api-token") ?? "");
+  const [page, setPage] = useState<Page>("chat");
+  const [status, setStatus] = useState<Status | null>(null);
+  const [connected, setConnected] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [toast, setToast] = useState("");
+  const [showConnection, setShowConnection] = useState(!token);
+  const api = useKaalApi(token);
+
+  const notify = useCallback((message: string) => {
+    setToast(message);
+    window.setTimeout(() => setToast(""), 3600);
+  }, []);
+
+  const refreshStatus = useCallback(async () => {
+    if (!token) return;
+    try {
+      const next = await api<Status>("/status");
+      setStatus(next);
+      setConnected(true);
+    } catch (error) {
+      setConnected(false);
+      setStatus(null);
+      notify(error instanceof Error ? error.message : "Could not connect to KAAL API");
+    }
+  }, [api, token, notify]);
+
+  useEffect(() => { void refreshStatus(); }, [refreshStatus]);
+  useEffect(() => {
+    const navigate = (event: Event) => { const next = (event as CustomEvent<Page>).detail; if (nav.some((item) => item.id === next)) setPage(next); };
+    window.addEventListener("kaal:navigate", navigate);
+    return () => window.removeEventListener("kaal:navigate", navigate);
+  }, []);
+
+  function saveToken(value: string) {
+    const clean = value.trim();
+    sessionStorage.setItem("kaal-api-token", clean);
+    setToken(clean);
+    setShowConnection(false);
+  }
+
+  return (
+    <div className="app-shell">
+      <aside className="sidebar">
+        <div className="brand-lockup">
+          <div className="brand-mark"><span>Κ</span><i /></div>
+          <div><div className="brand-name">KAAL</div><div className="brand-caption">PERSONAL INTELLIGENCE</div></div>
+        </div>
+        <div className="workspace-switcher"><div className="workspace-avatar">P</div><div className="workspace-copy"><strong>Personal workspace</strong><span>Owner workspace</span></div><span className="chevron">⌄</span></div>
+        <div className="nav-label">WORKSPACE</div>
+        <nav className="main-nav" aria-label="Main navigation">
+          {nav.map((item) => <button key={item.id} className={`nav-item ${page === item.id ? "active" : ""}`} onClick={() => setPage(item.id)}><span className="nav-icon">{item.icon}</span><span>{item.label}</span>{item.id === "approvals" ? <span className="nav-dot" /> : null}</button>)}
+        </nav>
+        <div className="sidebar-bottom">
+          <div className="identity-card"><div className="identity-orbit">✳</div><div><strong>Always learning.</strong><span>Always on your side.</span></div></div>
+          <div className="connection-line"><span className={`status-led ${connected ? "online" : "offline"}`} />{connected ? "KAAL is connected" : "API not connected"}</div>
+          <div className="sidebar-foot">KAAL ALPHA <span>0.1.0</span></div>
+        </div>
+      </aside>
+
+      <main className="main-area">
+        <header className="topbar">
+          <div className="breadcrumb"><span>Workspace</span><b>/</b><strong>{nav.find((item) => item.id === page)?.label}</strong></div>
+          <div className="topbar-actions">
+            <div className="mode-chip"><span className="pulse" />{status?.routingMode === "auto" ? "AUTO ROUTING" : "KAAL"}</div>
+            <button className="icon-button" aria-label="Connection settings" onClick={() => setShowConnection(true)}>⌁</button>
+            <div className="user-avatar">P</div>
+          </div>
+        </header>
+
+        {!connected && !showConnection ? <div className="connection-banner"><span>Connect to the KAAL API to begin.</span><button onClick={() => setShowConnection(true)}>Configure connection <b>↗</b></button></div> : null}
+        {page === "chat" ? <ChatPage api={api} connected={connected} busy={busy} setBusy={setBusy} notify={notify} /> : null}
+        {page === "tasks" ? <TasksPage api={api} connected={connected} busy={busy} setBusy={setBusy} notify={notify} /> : null}
+        {page === "approvals" ? <ApprovalsPage api={api} connected={connected} notify={notify} /> : null}
+        {page === "memory" ? <MemoryPage api={api} connected={connected} notify={notify} /> : null}
+        {page === "integrations" ? <IntegrationsPage api={api} connected={connected} notify={notify} /> : null}
+        {page === "devices" ? <DevicesPage api={api} connected={connected} notify={notify} /> : null}
+        {page === "settings" ? <SettingsPage status={status} connected={connected} onReconnect={() => setShowConnection(true)} /> : null}
+      </main>
+
+      {showConnection ? <ConnectionModal initialToken={token} onClose={() => setShowConnection(false)} onSave={saveToken} /> : null}
+      {toast ? <div className="toast" role="status">{toast}</div> : null}
+    </div>
+  );
+}
+
+function PageHeading({ eyebrow, title, subtitle, action }: { eyebrow: string; title: string; subtitle: string; action?: ReactNode }) {
+  return <div className="page-heading"><div><div className="eyebrow">{eyebrow}</div><h1>{title}</h1><p>{subtitle}</p></div>{action ? <div className="heading-action">{action}</div> : null}</div>;
+}
+
+function ChatPage({ api, connected, busy, setBusy, notify }: { api: ReturnType<typeof useKaalApi>; connected: boolean; busy: boolean; setBusy: (v: boolean) => void; notify: (v: string) => void }) {
+  const [messages, setMessages] = useState<Message[]>([]);
+  const [conversationId, setConversationId] = useState("");
+  const [draft, setDraft] = useState("");
+  const [provider, setProvider] = useState("");
+  const [providerName, setProviderName] = useState("Automatic model selection");
+  const [history, setHistory] = useState<Array<{ id: string; title: string }>>([]);
+  const [showHistory, setShowHistory] = useState(false);
+
+  const send = async (event?: FormEvent) => {
+    event?.preventDefault();
+    const content = draft.trim();
+    if (!content || !connected || busy) return;
+    setDraft("");
+    setMessages((current) => [...current, { role: "user", content }]);
+    setBusy(true);
+    try {
+      const result = await api<{ conversationId: string; message: string; provider: { id: string; name: string; model: string; fallbackUsed: boolean }; memoryContextUsed: number }>("/chat", {
+        method: "POST", body: JSON.stringify({ message: content, ...(conversationId ? { conversationId } : {}), ...(provider ? { providerId: provider } : {}) })
+      });
+      setConversationId(result.conversationId);
+      setProviderName(`${result.provider.name} · ${result.provider.model}${result.provider.fallbackUsed ? " · fallback" : ""}`);
+      setMessages((current) => [...current, { role: "assistant", content: result.message }]);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Something went wrong";
+      setMessages((current) => [...current, { role: "assistant", content: `I couldn't complete that response. ${message}` }]);
+      notify(message);
+    } finally { setBusy(false); }
+  };
+
+  const loadHistory = async () => {
+    try {
+      const rows = await api<Array<{ id: string; title: string }>>("/conversations");
+      setHistory(rows);
+      setShowHistory(true);
+    } catch (error) { notify(error instanceof Error ? error.message : "Unable to load conversations"); }
+  };
+
+  const openConversation = async (id: string) => {
+    try {
+      const rows = await api<Array<{ role: string; content: string }>>(`/conversations/${id}/messages`);
+      setConversationId(id);
+      setMessages(rows.filter((row) => row.role === "user" || row.role === "assistant").map((row) => ({ role: row.role as "user" | "assistant", content: row.content })));
+      setShowHistory(false);
+    } catch (error) { notify(error instanceof Error ? error.message : "Unable to open conversation"); }
+  };
+
+  return <div className="page-content chat-layout">
+    <div className="chat-heading-row">
+      <PageHeading eyebrow="YOUR ASSISTANT" title="Good evening." subtitle="What would you like to get done?" />
+      <button className="soft-button" onClick={() => { setMessages([]); setConversationId(""); setProviderName("Automatic model selection"); }}>＋ New conversation</button>
+    </div>
+    <div className="chat-workspace">
+      <section className="chat-panel">
+        {messages.length === 0 ? <div className="welcome-state">
+          <div className="hero-symbol"><span>Κ</span><div className="symbol-ring ring-one" /><div className="symbol-ring ring-two" /></div>
+          <div className="welcome-kicker">YOUR PERSONAL ASSISTANT</div>
+          <h2>I'm here. What's<br /><em>on your mind?</em></h2>
+          <p>Think out loud, give me a goal, or hand me a task.<br />We'll work it out together.</p>
+          <div className="suggestion-grid">
+            {[
+              ["Plan something", "Help me break a goal into clear steps."],
+              ["Think it through", "I have a decision to make. Help me compare options."],
+              ["Remember this", "Save an important preference to my long-term memory."],
+              ["Explore an idea", "Help me turn an idea into a practical first version."]
+            ].map(([label, text]) => <button className="suggestion-card" key={label} onClick={() => setDraft(text)}><strong>{label}</strong><span>{text}</span><b>↗</b></button>)}
+          </div>
+        </div> : <div className="message-list">
+          {messages.map((message, index) => <div className={`message-row ${message.role}`} key={`${index}-${message.content.slice(0, 12)}`}>
+            <div className="message-avatar">{message.role === "assistant" ? "Κ" : "P"}</div>
+            <div className="message-content"><div className="message-meta">{message.role === "assistant" ? "KAAL" : "YOU"}</div><div className="message-text">{message.content}</div></div>
+          </div>)}
+          {busy ? <div className="thinking"><span /><span /><span /> <small>KAAL is thinking</small></div> : null}
+        </div>}
+        <form className="composer" onSubmit={send}>
+          <textarea value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void send(); } }} placeholder={connected ? "Message KAAL…" : "Connect to KAAL to start chatting…"} disabled={!connected || busy} rows={2} />
+          <div className="composer-bottom"><div className="composer-tools"><button type="button" title="Conversation history" onClick={() => void loadHistory()}>◷ <span>History</span></button><button type="button" title="Attach files" disabled>＋ <span>Attach soon</span></button></div><div className="composer-send"><span className="provider-label">{providerName}</span><button type="submit" className="send-button" disabled={!connected || busy || !draft.trim()}>↑</button></div></div>
+        </form>
+      </section>
+      <aside className="chat-aside">
+        <div className="aside-card assistant-card"><div className="aside-card-head"><span>✳</span><i className="status-led online" /></div><div className="aside-title">KAAL is ready</div><p>Your personal intelligence, available across your workspace.</p><div className="aside-divider" /><div className="capability-row"><span>Long-term memory</span><b className="cap-on">ACTIVE</b></div><div className="capability-row"><span>Automatic model routing</span><b className="cap-on">ACTIVE</b></div><div className="capability-row"><span>Computer access</span><b className="cap-soon">PAIRING</b></div><div className="capability-row"><span>WhatsApp Business</span><b className="cap-soon">SETUP</b></div></div>
+        <div className="aside-card"><div className="aside-title">A little more context.</div><p>KAAL can use the memories you save to make future conversations more relevant. You're always in control.</p><button className="text-link" onClick={() => window.dispatchEvent(new CustomEvent("kaal:navigate", { detail: "memory" }))}>Manage memory <span>↗</span></button></div>
+      </aside>
+    </div>
+    {showHistory ? <div className="inline-drawer"><div className="drawer-head"><strong>Recent conversations</strong><button onClick={() => setShowHistory(false)}>×</button></div>{history.length ? history.map((item) => <button className="history-item" key={item.id} onClick={() => void openConversation(item.id)}>{item.title}<span>↗</span></button>) : <p className="muted">No conversations yet.</p>}</div> : null}
+  </div>;
+}
+
+function TasksPage({ api, connected, busy, setBusy, notify }: { api: ReturnType<typeof useKaalApi>; connected: boolean; busy: boolean; setBusy: (v: boolean) => void; notify: (v: string) => void }) {
+  const [objective, setObjective] = useState("");
+  const [tasks, setTasks] = useState<Task[]>([]);
+  const [selected, setSelected] = useState<Task | null>(null);
+  const refresh = useCallback(async () => { if (!connected) return; try { setTasks(await api<Task[]>("/tasks")); } catch (error) { notify(error instanceof Error ? error.message : "Unable to load tasks"); } }, [api, connected, notify]);
+  useEffect(() => { void refresh(); }, [refresh]);
+  const plan = async (event: FormEvent) => {
+    event.preventDefault(); if (!objective.trim() || busy) return;
+    setBusy(true);
+    try {
+      const result = await api<{ taskId: string; status: string; plan: Task["plan"] }>("/agent/plan", { method: "POST", body: JSON.stringify({ objective }) });
+      setObjective(""); await refresh();
+      setSelected({ id: result.taskId, objective, status: result.status, plan: result.plan });
+      notify("Plan saved to your task history.");
+    } catch (error) { notify(error instanceof Error ? error.message : "Unable to create task plan"); }
+    finally { setBusy(false); }
+  };
+  return <div className="page-content">
+    <PageHeading eyebrow="TASK ORCHESTRATION" title="Make it happen." subtitle="Turn an objective into a durable plan with clear steps and permission checks." />
+    <form className="task-prompt-card" onSubmit={plan}><div className="prompt-spark">✳</div><div className="task-prompt-copy"><label htmlFor="objective">What are we working on?</label><textarea id="objective" rows={3} placeholder="For example: Research three laptop options, compare their specifications, and prepare a recommendation…" value={objective} onChange={(e) => setObjective(e.target.value)} disabled={!connected || busy} /><div className="task-prompt-footer"><span>KAAL will prepare a plan. It will not execute external actions in this release.</span><button className="primary-button" type="submit" disabled={!connected || busy || objective.trim().length < 5}>{busy ? "Planning…" : "Create plan  ↗"}</button></div></div></form>
+    <div className="section-title-row"><div><div className="eyebrow">YOUR WORK</div><h2>Recent tasks <span>{tasks.length}</span></h2></div><button className="soft-button" onClick={() => void refresh()}>↻ Refresh</button></div>
+    <div className="task-list">{tasks.length ? tasks.map((task) => <button className="task-list-item" key={task.id} onClick={() => setSelected(task)}><span className="task-icon">◫</span><span className="task-main"><strong>{task.objective}</strong><small>{task.plan?.steps?.length ?? 0} steps · {new Date(task.created_at ?? Date.now()).toLocaleString()}</small></span><StatusPill status={task.status} /><span className="row-arrow">↗</span></button>) : <div className="empty-card"><span>◫</span><strong>No tasks yet</strong><p>Give KAAL an objective and it will turn it into a structured plan.</p></div>}</div>
+    {selected ? <div className="detail-panel"><div className="drawer-head"><div><div className="eyebrow">TASK DETAIL</div><strong>{selected.objective}</strong></div><button onClick={() => setSelected(null)}>×</button></div><StatusPill status={selected.status} /><p>{selected.plan?.summary}</p><div className="step-list">{selected.plan?.steps?.map((step, index) => <div className="step-row" key={`${index}-${step.title}`}><span className="step-number">{String(index + 1).padStart(2, "0")}</span><div><strong>{step.title}</strong><p>{step.description}</p><small>{step.environment.replaceAll("_", " ")} · {step.risk} risk {step.requiresApproval ? "· approval required" : ""}</small></div></div>)}</div><p className="notice-text">{selected.pause_reason ?? "Approval is recorded separately. Execution connectors are not enabled yet."}</p></div> : null}
+  </div>;
+}
+
+function StatusPill({ status }: { status: string }) {
+  const label = status.replaceAll("_", " ");
+  return <span className={`status-pill status-${status}`}>{label}</span>;
+}
+
+function ApprovalsPage({ api, connected, notify }: { api: ReturnType<typeof useKaalApi>; connected: boolean; notify: (v: string) => void }) {
+  const [items, setItems] = useState<Approval[]>([]);
+  const refresh = useCallback(async () => { if (!connected) return; try { setItems(await api<Approval[]>("/approvals")); } catch (error) { notify(error instanceof Error ? error.message : "Unable to load approvals"); } }, [api, connected, notify]);
+  useEffect(() => { void refresh(); }, [refresh]);
+  const decide = async (item: Approval, decision: "approved" | "rejected") => {
+    try { await api(`/approvals/${item.id}/decision`, { method: "POST", body: JSON.stringify({ decision, actionHash: item.action_hash }) }); notify(decision === "approved" ? "Approval recorded. Execution has not started." : "Action rejected."); await refresh(); }
+    catch (error) { notify(error instanceof Error ? error.message : "Could not record decision"); }
+  };
+  return <div className="page-content"><PageHeading eyebrow="CONTROL & CONSENT" title="Your call." subtitle="Review the exact actions KAAL proposes before they're allowed to proceed." /><div className="notice-card"><span>◇</span><p>Approvals are bound to the exact proposed action. A changed action invalidates its previous approval. Approving an action in this alpha records your decision; it does not execute it.</p></div><div className="approval-list">{items.length ? items.map((item) => <div className="approval-card" key={item.id}><div className="approval-top"><span className="risk-label">{item.risk_level} RISK</span><span className="approval-expiry">Expires {new Date(item.expires_at).toLocaleString()}</span></div><h3>{item.title}</h3><p>{item.description}</p>{item.proposed_action ? <pre>{item.proposed_action}</pre> : null}<div className="approval-actions"><button className="danger-outline" onClick={() => void decide(item, "rejected")}>Reject</button><button className="primary-button" onClick={() => void decide(item, "approved")}>Approve exact action ↗</button></div></div>) : <div className="empty-card"><span>◇</span><strong>Nothing waiting on you</strong><p>When an action needs your consent, it will show up here.</p></div>}</div></div>;
+}
+
+function MemoryPage({ api, connected, notify }: { api: ReturnType<typeof useKaalApi>; connected: boolean; notify: (v: string) => void }) {
+  const [items, setItems] = useState<Memory[]>([]);
+  const [category, setCategory] = useState("profile");
+  const [content, setContent] = useState("");
+  const [query, setQuery] = useState("");
+  const refresh = useCallback(async (q = "") => { if (!connected) return; try { setItems(await api<Memory[]>(`/memory${q ? `?q=${encodeURIComponent(q)}` : ""}`)); } catch (error) { notify(error instanceof Error ? error.message : "Unable to load memory"); } }, [api, connected, notify]);
+  useEffect(() => { void refresh(); }, [refresh]);
+  const save = async (event: FormEvent) => { event.preventDefault(); if (!content.trim()) return; try { await api("/memory", { method: "POST", body: JSON.stringify({ category, content, importance: 3 }) }); setContent(""); notify("Memory saved."); await refresh(query); } catch (error) { notify(error instanceof Error ? error.message : "Unable to save memory"); } };
+  const remove = async (id: string) => { try { await api(`/memory/${id}`, { method: "DELETE" }); notify("Memory deleted."); await refresh(query); } catch (error) { notify(error instanceof Error ? error.message : "Unable to delete memory"); } };
+  return <div className="page-content"><PageHeading eyebrow="LONG-TERM CONTEXT" title="Remember what matters." subtitle="A searchable memory you own. Inspect it, correct it, or remove it at any time." /><div className="memory-grid"><form className="memory-create" onSubmit={save}><div className="eyebrow">ADD A MEMORY</div><h3>Keep this in mind.</h3><label>Category</label><select value={category} onChange={(e) => setCategory(e.target.value)}>{["profile", "conversational", "project", "task", "knowledge", "routine", "temporary"].map((value) => <option key={value} value={value}>{value}</option>)}</select><label>What should KAAL remember?</label><textarea rows={5} value={content} onChange={(e) => setContent(e.target.value)} placeholder="A preference, important decision, project detail…" /><button className="primary-button" type="submit" disabled={!connected || !content.trim()}>Save memory ↗</button><small>Secrets, passwords, and API keys should never be stored as memories.</small></form><div className="memory-browser"><div className="memory-search"><input placeholder="Search your memories…" value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") void refresh(query); }} /><button onClick={() => void refresh(query)}>Search</button></div><div className="memory-count">{items.length} {items.length === 1 ? "memory" : "memories"}</div>{items.length ? items.map((item) => <div className="memory-item" key={item.id}><div className="memory-item-top"><span>{item.category}</span><button onClick={() => void remove(item.id)} aria-label="Delete memory">×</button></div><p>{item.content}</p><small>Importance {item.importance} · Updated {new Date(item.updatedAt).toLocaleDateString()}</small></div>) : <div className="empty-card"><span>⌘</span><strong>Your memory starts here</strong><p>Save context that will help KAAL understand what matters to you.</p></div>}</div></div></div>;
+}
+
+function IntegrationsPage({ api, connected, notify }: { api: ReturnType<typeof useKaalApi>; connected: boolean; notify: (v: string) => void }) {
+  const [items, setItems] = useState<Array<{ id: string; name: string; type: string; configured: boolean; status: string; note?: string; model?: string }>>([]);
+  const [waId, setWaId] = useState("");
+  const [label, setLabel] = useState("");
+  const [contacts, setContacts] = useState<Array<{ id: string; wa_id: string; label?: string }>>([]);
+  const refresh = useCallback(async () => { if (!connected) return; try { const [integrations, registered] = await Promise.all([api<typeof items>("/integrations"), api<typeof contacts>("/integrations/whatsapp/contacts")]); setItems(integrations); setContacts(registered); } catch (error) { notify(error instanceof Error ? error.message : "Unable to load integrations"); } }, [api, connected, notify]);
+  useEffect(() => { void refresh(); }, [refresh]);
+  const addContact = async (event: FormEvent) => { event.preventDefault(); try { await api("/integrations/whatsapp/contacts", { method: "POST", body: JSON.stringify({ waId, label }) }); setWaId(""); setLabel(""); notify("WhatsApp contact connected."); await refresh(); } catch (error) { notify(error instanceof Error ? error.message : "Unable to connect contact"); } };
+  const removeContact = async (id: string) => { try { await api(`/integrations/whatsapp/contacts/${id}`, { method: "DELETE" }); await refresh(); } catch (error) { notify(error instanceof Error ? error.message : "Unable to remove contact"); } };
+  return <div className="page-content"><PageHeading eyebrow="INTEGRATION HUB" title="Bring your world together." subtitle="Connect services through official APIs. Each connection is scoped, visible, and revocable." /><div className="integration-grid">{items.map((item) => <div className="integration-card" key={item.id}><div className="integration-icon">{item.id.includes("whatsapp") ? "◉" : "✧"}</div><div className="integration-info"><div className="integration-name">{item.name}</div><small>{item.note ?? item.model ?? (item.type === "ai_provider" ? "AI model provider" : "Service integration")}</small></div><span className={`integration-status ${item.configured ? "ready" : "pending"}`}>{item.configured ? "READY" : "SETUP"}</span></div>)}</div><div className="whatsapp-setup"><div><div className="eyebrow">WHATSAPP BUSINESS</div><h2>Choose who KAAL can reply to.</h2><p>Register an opted-in phone number. Inbound text messages delivered by Meta's official Cloud API are queued for the KAAL worker.</p></div><form onSubmit={addContact}><input value={waId} onChange={(e) => setWaId(e.target.value)} placeholder="Phone number with country code" /><input value={label} onChange={(e) => setLabel(e.target.value)} placeholder="Label (optional)" /><button className="primary-button" type="submit" disabled={!connected || !waId.trim()}>Add contact</button></form><div className="contact-list">{contacts.map((contact) => <div className="contact-row" key={contact.id}><span>◉</span><strong>{contact.label || contact.wa_id}</strong><small>{contact.wa_id}</small><button onClick={() => void removeContact(contact.id)}>Disconnect</button></div>)}</div></div></div>;
+}
+
+function DevicesPage({ api, connected, notify }: { api: ReturnType<typeof useKaalApi>; connected: boolean; notify: (v: string) => void }) {
+  const [devices, setDevices] = useState<Array<{ id: string; name: string; platform: string; status: string; granted_capabilities: string[]; last_seen_at: string }>>([]);
+  const [pairing, setPairing] = useState<{ code: string; expiresInSeconds: number; grantedCapabilities: string[] } | null>(null);
+  const [capabilities, setCapabilities] = useState(["device.status", "file.list", "file.read", "browser.navigate", "browser.extract"]);
+  const refresh = useCallback(async () => { if (!connected) return; try { setDevices(await api<typeof devices>("/devices")); } catch (error) { notify(error instanceof Error ? error.message : "Unable to load devices"); } }, [api, connected, notify]);
+  useEffect(() => { void refresh(); }, [refresh]);
+  const startPairing = async () => { try { const result = await api<typeof pairing>("/devices/pairing", { method: "POST", body: JSON.stringify({ capabilities }) }); setPairing(result); } catch (error) { notify(error instanceof Error ? error.message : "Could not create pairing code"); } };
+  const revoke = async (id: string) => { try { await api(`/devices/${id}`, { method: "DELETE" }); await refresh(); notify("Device access revoked."); } catch (error) { notify(error instanceof Error ? error.message : "Could not revoke device"); } };
+  const toggle = (value: string) => setCapabilities((items) => items.includes(value) ? items.filter((item) => item !== value) : [...items, value]);
+  return <div className="page-content"><PageHeading eyebrow="HYBRID EXECUTION" title="Your devices, your rules." subtitle="Pair local devices with explicit capabilities. Access can be revoked at any time." /><div className="device-layout"><div className="device-card"><div className="device-graphic">⌘</div><div className="eyebrow">PAIR A DEVICE</div><h2>Bring KAAL to your PC.</h2><p>A one-time code pairs a future KAAL companion. Pairing does not enable unrestricted computer or shell access.</p><div className="permission-options"><strong>Grant these capabilities</strong>{["device.status", "file.list", "file.read", "file.write", "browser.navigate", "browser.extract", "app.launch"].map((value) => <label key={value}><input type="checkbox" checked={capabilities.includes(value)} onChange={() => toggle(value)} />{value}</label>)}</div><button className="primary-button" onClick={() => void startPairing()} disabled={!connected}>Generate pairing code ↗</button>{pairing ? <div className="pairing-code"><span>ONE-TIME PAIRING CODE</span><strong>{pairing.code}</strong><small>Expires in 5 minutes. Share only with your own companion.</small></div> : null}</div><div className="device-list-card"><div className="section-title-row"><h2>Paired devices</h2><button className="soft-button" onClick={() => void refresh()}>↻</button></div>{devices.length ? devices.map((device) => <div className="device-row" key={device.id}><span className="device-row-icon">{device.platform === "windows" ? "▣" : "▤"}</span><div><strong>{device.name}</strong><small>{device.platform} · {device.granted_capabilities.join(", ")}</small></div><span className={`integration-status ${device.status === "online" ? "ready" : "pending"}`}>{device.status.toUpperCase()}</span><button onClick={() => void revoke(device.id)}>Revoke</button></div>) : <div className="empty-card"><span>▣</span><strong>No paired devices</strong><p>Your Windows or Android companion will appear here when paired.</p></div>}</div></div></div>;
+}
+
+function SettingsPage({ status, connected, onReconnect }: { status: Status | null; connected: boolean; onReconnect: () => void }) {
+  const providers = useMemo(() => status?.providers ?? [], [status]);
+  return <div className="page-content"><PageHeading eyebrow="PREFERENCES & CONTROL" title="Make KAAL yours." subtitle="Your identity, model preferences, and privacy controls in one place." /><div className="settings-grid"><div className="settings-card"><div className="eyebrow">ASSISTANT IDENTITY</div><div className="settings-identity"><div className="brand-mark large"><span>Κ</span><i /></div><div><h2>KAAL</h2><p>Your persistent personal assistant</p></div></div><div className="settings-row"><span>Version</span><strong>0.1.0 Alpha</strong></div><div className="settings-row"><span>Operating mode</span><strong>Hybrid cloud + local</strong></div><div className="settings-row"><span>Model routing</span><strong>{status?.routingMode ?? "—"}</strong></div></div><div className="settings-card"><div className="eyebrow">MODEL PROVIDERS</div><h2>Intelligence, without lock-in.</h2><p>Configure API keys on the server. KAAL never sends provider secrets to this browser.</p>{providers.length ? providers.map((provider) => <div className="provider-row" key={provider.id}><div><strong>{provider.name}</strong><small>{provider.model}</small></div><span className={`integration-status ${provider.configured ? "ready" : "pending"}`}>{provider.configured ? "CONFIGURED" : "ADD KEY"}</span></div>) : <p className="muted">Connect the API to view provider status.</p>}</div><div className="settings-card wide"><div className="eyebrow">SECURITY MODEL</div><h2>Permission before power.</h2><div className="settings-row"><span>External actions</span><strong>Approval groundwork enabled</strong></div><div className="settings-row"><span>Local device access</span><strong>Device-scoped capability grants</strong></div><div className="settings-row"><span>Secrets in browser</span><strong>Never exposed by provider API</strong></div><div className="settings-row"><span>Session token</span><strong>Session-only browser storage</strong></div><button className="soft-button" onClick={onReconnect}>{connected ? "Reconfigure API connection" : "Connect to KAAL"}</button></div></div></div>;
+}
+
+function ConnectionModal({ initialToken, onClose, onSave }: { initialToken: string; onClose: () => void; onSave: (token: string) => void }) {
+  const [value, setValue] = useState(initialToken);
+  const [visible, setVisible] = useState(false);
+  return <div className="modal-backdrop" role="presentation"><form className="connection-modal" onSubmit={(e) => { e.preventDefault(); onSave(value); }}><div className="modal-brand"><div className="brand-mark"><span>Κ</span><i /></div><div><strong>Connect to KAAL</strong><small>Secure your personal workspace</small></div><button type="button" onClick={onClose} aria-label="Close">×</button></div><p>Enter the workspace API token generated for your KAAL server. It stays in this browser tab session and is never sent anywhere except your configured KAAL API.</p><label>API endpoint</label><div className="api-endpoint">{API_URL}</div><label htmlFor="api-token">Workspace token</label><div className="token-input"><input id="api-token" autoFocus value={value} onChange={(e) => setValue(e.target.value)} type={visible ? "text" : "password"} placeholder="Paste KAAL_API_TOKEN" /><button type="button" onClick={() => setVisible((v) => !v)}>{visible ? "Hide" : "Show"}</button></div><button className="primary-button full" type="submit" disabled={value.trim().length < 32}>Connect workspace ↗</button><div className="modal-footnote"><span>◈</span> Use a private token. Never paste an AI provider API key here.</div></form></div>;
+}
+
+export default App;

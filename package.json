@@ -1,0 +1,18 @@
+{
+  "name": "kaal-agent",
+  "version": "0.1.0",
+  "private": true,
+  "description": "KAAL — a persistent, permission-bounded personal AI assistant",
+  "type": "module",
+  "engines": { "node": ">=22.12.0" },
+  "workspaces": ["services/api", "apps/web", "packages/contracts", "packages/tool-engine"],
+  "scripts": {
+    "dev": "npm run dev --workspace @kaal/api",
+    "dev:web": "npm run dev --workspace @kaal/web",
+    "dev:worker": "npm run worker --workspace @kaal/api",
+    "build": "npm run build --workspace @kaal/contracts && npm run build --workspace @kaal/tool-engine && npm run build --workspace @kaal/api && npm run build --workspace @kaal/web",
+    "test": "npm run test --workspace @kaal/contracts && npm run test --workspace @kaal/tool-engine && npm run test --workspace @kaal/api",
+    "typecheck": "npm run build --workspace @kaal/contracts && npm run build --workspace @kaal/tool-engine && npm run typecheck --workspace @kaal/api && npm run typecheck --workspace @kaal/web",
+    "db:migrate": "npm run db:migrate --workspace @kaal/api"
+  }
+}

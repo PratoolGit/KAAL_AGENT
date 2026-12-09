@@ -1,0 +1,378 @@
+import Fastify, { type FastifyInstance } from "fastify";
+import cors from "@fastify/cors";
+import helmet from "@fastify/helmet";
+import rateLimit from "@fastify/rate-limit";
+import { z } from "zod";
+import type { AppConfig } from "./config.js";
+import type { Database } from "./db.js";
+import { checkDatabase } from "./db.js";
+import { makeApiAuth, randomToken, requirePrincipal, sha256 } from "./security.js";
+import { completeChat } from "./ai/router.js";
+import { buildChatSystemPrompt } from "./agent/prompts.js";
+import { createTaskPlan } from "./agent/planner.js";
+import { createMemory, listMemories, searchMemories } from "./memory/service.js";
+import { extractInboundTextEvents, verifyMetaSignature } from "./whatsapp/signature.js";
+
+const ChatInput = z.object({ message: z.string().trim().min(1).max(12000), conversationId: z.string().uuid().optional(), providerId: z.string().max(80).optional() });
+const PlanInput = z.object({ objective: z.string().trim().min(5).max(6000), providerId: z.string().max(80).optional() });
+const MemoryInput = z.object({ category: z.enum(["profile", "conversational", "project", "task", "knowledge", "routine", "temporary"]), content: z.string().trim().min(1).max(12000), importance: z.number().int().min(1).max(5).default(3), expiresAt: z.string().datetime().nullable().optional() });
+const WhatsAppContactInput = z.object({ waId: z.string().regex(/^\+?[0-9]{8,15}$/), label: z.string().max(120).optional() });
+const ApprovalDecisionInput = z.object({ decision: z.enum(["approved", "rejected"]), actionHash: z.string().length(64) });
+const allowedDeviceCapabilities = new Set(["file.list", "file.read", "file.write", "browser.navigate", "browser.extract", "device.status", "app.launch"]);
+const PairingCreateInput = z.object({ capabilities: z.array(z.string()).max(20).default(["device.status"]) });
+const PairingCompleteInput = z.object({ code: z.string().min(8).max(32), name: z.string().trim().min(1).max(100), platform: z.enum(["windows", "android", "other"]) });
+
+interface AppDependencies { config: AppConfig; db: Database }
+
+function errorResponse(code: string, message: string) {
+  return { success: false, error: { code, message } };
+}
+
+async function getOrCreateConversation(db: Database, input: { workspaceId: string; userId: string; conversationId?: string; source?: string; externalThreadId?: string }) {
+  if (input.conversationId) {
+    const [row] = await db`
+      SELECT id FROM conversations WHERE id = ${input.conversationId}::uuid AND workspace_id = ${input.workspaceId}::uuid AND user_id = ${input.userId}::uuid
+    `;
+    if (!row) throw new Error("Conversation was not found in this workspace.");
+    return String((row as { id: string }).id);
+  }
+  if (input.externalThreadId) {
+    const [row] = await db`
+      INSERT INTO conversations (workspace_id, user_id, title, source, external_thread_id)
+      VALUES (${input.workspaceId}::uuid, ${input.userId}::uuid, 'WhatsApp conversation', ${input.source ?? "whatsapp"}, ${input.externalThreadId})
+      ON CONFLICT (workspace_id, source, external_thread_id) WHERE external_thread_id IS NOT NULL
+      DO UPDATE SET updated_at = now()
+      RETURNING id
+    `;
+    return String((row as { id: string }).id);
+  }
+  const [row] = await db`
+    INSERT INTO conversations (workspace_id, user_id, title, source)
+    VALUES (${input.workspaceId}::uuid, ${input.userId}::uuid, 'New conversation', ${input.source ?? "web"})
+    RETURNING id
+  `;
+  return String((row as { id: string }).id);
+}
+
+export function buildServer({ config, db }: AppDependencies): FastifyInstance {
+  const app = Fastify({
+    logger: { level: config.nodeEnv === "production" ? "info" : "debug", redact: ["req.headers.authorization", "req.headers.cookie", "res.headers.set-cookie"] },
+    bodyLimit: 2 * 1024 * 1024,
+    requestIdHeader: "x-request-id",
+    genReqId: () => randomToken(12)
+  });
+
+  app.removeContentTypeParser("application/json");
+  app.addContentTypeParser("application/json", { parseAs: "buffer" }, (request, body, done) => {
+    request.rawBody = body as Buffer;
+    try { done(null, JSON.parse((body as Buffer).toString("utf8"))); }
+    catch (error) { done(error as Error); }
+  });
+
+  void app.register(cors, { origin: config.allowedOrigins, credentials: false, methods: ["GET", "POST", "PATCH", "DELETE", "OPTIONS"] });
+  void app.register(helmet, { contentSecurityPolicy: false });
+  void app.register(rateLimit, { max: 120, timeWindow: "1 minute", keyGenerator: (request) => request.ip });
+
+  app.get("/health/live", async () => ({ success: true, status: "alive", service: "kaal-api" }));
+  app.get("/health/ready", async (_request, reply) => {
+    try { await checkDatabase(db); return { success: true, status: "ready", dependencies: { database: "ready" } }; }
+    catch { return reply.code(503).send(errorResponse("not_ready", "The database is not ready.")); }
+  });
+
+  app.get("/webhooks/whatsapp", async (request, reply) => {
+    const query = request.query as Record<string, string | undefined>;
+    if (query["hub.mode"] === "subscribe" && query["hub.verify_token"] && query["hub.verify_token"] === config.whatsapp.verifyToken && config.whatsapp.verifyToken) {
+      return reply.type("text/plain").send(query["hub.challenge"] ?? "");
+    }
+    return reply.code(403).send(errorResponse("webhook_verification_failed", "WhatsApp webhook verification failed."));
+  });
+
+  app.post("/webhooks/whatsapp", async (request, reply) => {
+    const signatureHeader = request.headers["x-hub-signature-256"];
+    const signature = Array.isArray(signatureHeader) ? signatureHeader[0] : signatureHeader;
+    if (!config.whatsapp.appSecret || !verifyMetaSignature(request.rawBody ?? Buffer.alloc(0), signature, config.whatsapp.appSecret)) {
+      return reply.code(401).send(errorResponse("invalid_webhook_signature", "Webhook signature is missing or invalid."));
+    }
+    const events = extractInboundTextEvents(request.body);
+    for (const event of events) {
+      await db`
+        INSERT INTO whatsapp_inbox (wa_id, provider_message_id, message_text)
+        VALUES (${event.from}, ${event.id}, ${event.text})
+        ON CONFLICT (provider_message_id) DO NOTHING
+      `;
+    }
+    return reply.code(200).send({ success: true, received: events.length });
+  });
+
+  app.post("/device-pairing/complete", async (request, reply) => {
+    const parsed = PairingCompleteInput.safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send(errorResponse("invalid_pairing_request", "Device pairing details are invalid."));
+    const codeHash = sha256(parsed.data.code.toUpperCase());
+    const deviceToken = randomToken(36);
+    const created = await db.begin(async (tx) => {
+      const [pairing] = await tx`
+        SELECT id, workspace_id, granted_capabilities FROM device_pairing_codes
+        WHERE code_hash = ${codeHash} AND consumed_at IS NULL AND expires_at > now()
+        FOR UPDATE
+      `;
+      if (!pairing) return null;
+      const [device] = await tx`
+        INSERT INTO devices (workspace_id, name, platform, token_hash, granted_capabilities)
+        VALUES (${(pairing as { workspace_id: string }).workspace_id}::uuid, ${parsed.data.name}, ${parsed.data.platform}, ${sha256(deviceToken)}, ${(pairing as { granted_capabilities: string[] }).granted_capabilities})
+        RETURNING id
+      `;
+      await tx`UPDATE device_pairing_codes SET consumed_at = now() WHERE id = ${(pairing as { id: string }).id}::uuid`;
+      return { id: String((device as { id: string }).id), workspaceId: String((pairing as { workspace_id: string }).workspace_id), capabilities: (pairing as { granted_capabilities: string[] }).granted_capabilities };
+    });
+    if (!created) return reply.code(400).send(errorResponse("pairing_code_invalid", "Pairing code is invalid, expired, or already used."));
+    return reply.code(201).send({ success: true, data: { deviceId: created.id, deviceToken, capabilities: created.capabilities, message: "Store this device token securely. It is shown only once." } });
+  });
+
+  app.post("/device/heartbeat", async (request, reply) => {
+    const authorization = request.headers.authorization ?? "";
+    const token = authorization.startsWith("Bearer ") ? authorization.slice(7) : "";
+    if (!token) return reply.code(401).send(errorResponse("unauthorized", "Device token required."));
+    const [device] = await db`
+      UPDATE devices SET status = 'online', last_seen_at = now()
+      WHERE token_hash = ${sha256(token)} AND status <> 'revoked'
+      RETURNING id, granted_capabilities
+    `;
+    if (!device) return reply.code(401).send(errorResponse("device_revoked", "Device token is invalid or revoked."));
+    return { success: true, data: { deviceId: String((device as { id: string }).id), capabilities: (device as { granted_capabilities: string[] }).granted_capabilities } };
+  });
+
+  app.register(async (api) => {
+    api.addHook("preHandler", makeApiAuth(config));
+
+    api.get("/status", async () => ({
+      success: true,
+      data: {
+        identity: { name: "KAAL", type: "personal_assistant", version: "0.1.0-alpha" },
+        routingMode: config.routingMode,
+        providers: config.providers.map((provider) => ({ id: provider.id, name: provider.name, model: provider.model, capabilities: provider.capabilities, enabled: provider.enabled, configured: Boolean(provider.apiKey) })),
+        capabilities: { chat: true, longTermMemory: true, taskPlanning: true, approvals: true, whatsappBusiness: Boolean(config.whatsapp.accessToken && config.whatsapp.phoneNumberId), cloudBrowser: false, windowsCompanion: "pairing_protocol", androidClient: false }
+      }
+    }));
+
+    api.post("/chat", async (request, reply) => {
+      const parsed = ChatInput.safeParse(request.body);
+      if (!parsed.success) return reply.code(400).send(errorResponse("invalid_chat_request", "Message must contain 1–12,000 characters."));
+      const principal = requirePrincipal(request);
+      let conversationId: string;
+      try {
+        conversationId = await getOrCreateConversation(db, { workspaceId: principal.workspaceId, userId: principal.userId, ...(parsed.data.conversationId ? { conversationId: parsed.data.conversationId } : {}) });
+      } catch {
+        return reply.code(404).send(errorResponse("conversation_not_found", "That conversation is not available in this workspace."));
+      }
+      await db`INSERT INTO messages (conversation_id, role, content) VALUES (${conversationId}::uuid, 'user', ${parsed.data.message})`;
+      await db`UPDATE conversations SET updated_at = now(), title = CASE WHEN title = 'New conversation' THEN ${parsed.data.message.slice(0, 64)} ELSE title END WHERE id = ${conversationId}::uuid`;
+      const [history, memories] = await Promise.all([
+        db`SELECT role, content FROM messages WHERE conversation_id = ${conversationId}::uuid ORDER BY created_at DESC LIMIT 16`,
+        searchMemories(db, principal.workspaceId, parsed.data.message, 6)
+      ]);
+      try {
+        const response = await completeChat(config.providers, [
+          { role: "system", content: buildChatSystemPrompt(memories) },
+          ...history.reverse().map((row) => ({ role: (row as { role: "user" | "assistant" }).role, content: String((row as { content: string }).content) }))
+        ], {
+          ...(parsed.data.providerId ? { providerOverride: parsed.data.providerId } : {}),
+          timeoutMs: config.modelTimeoutMs,
+          maxTokens: config.maxModelTokens
+        });
+        await db.begin(async (tx) => {
+          await tx`INSERT INTO messages (conversation_id, role, content, metadata) VALUES (${conversationId}::uuid, 'assistant', ${response.content}, ${tx.json({ providerId: response.providerId, model: response.model })})`;
+          await tx`INSERT INTO provider_usage (workspace_id, conversation_id, provider_id, model, input_tokens, output_tokens, latency_ms, fallback_used)
+            VALUES (${principal.workspaceId}::uuid, ${conversationId}::uuid, ${response.providerId}, ${response.model}, ${response.inputTokens ?? null}, ${response.outputTokens ?? null}, ${response.latencyMs}, ${response.fallbackUsed})`;
+        });
+        return {
+          success: true,
+          data: {
+            conversationId,
+            message: response.content,
+            provider: { id: response.providerId, name: response.providerName, model: response.model, fallbackUsed: response.fallbackUsed },
+            memoryContextUsed: memories.length
+          }
+        };
+      } catch (error) {
+        request.log.error({ err: error, conversationId }, "KAAL chat generation failed");
+        return reply.code(503).send(errorResponse("model_unavailable", "KAAL could not reach a configured AI provider. Your message is saved; check provider keys and service availability."));
+      }
+    });
+
+    api.get("/conversations", async (request) => {
+      const principal = requirePrincipal(request);
+      const rows = await db`SELECT id, title, source, created_at, updated_at FROM conversations WHERE workspace_id = ${principal.workspaceId}::uuid AND user_id = ${principal.userId}::uuid ORDER BY updated_at DESC LIMIT 50`;
+      return { success: true, data: rows };
+    });
+
+    api.get("/conversations/:id/messages", async (request, reply) => {
+      const principal = requirePrincipal(request);
+      const { id } = request.params as { id: string };
+      const [conversation] = await db`SELECT id FROM conversations WHERE id = ${id}::uuid AND workspace_id = ${principal.workspaceId}::uuid AND user_id = ${principal.userId}::uuid`;
+      if (!conversation) return reply.code(404).send(errorResponse("conversation_not_found", "Conversation not found."));
+      const rows = await db`SELECT id, role, content, metadata, created_at FROM messages WHERE conversation_id = ${id}::uuid ORDER BY created_at ASC LIMIT 500`;
+      return { success: true, data: rows };
+    });
+
+    api.post("/agent/plan", async (request, reply) => {
+      const parsed = PlanInput.safeParse(request.body);
+      if (!parsed.success) return reply.code(400).send(errorResponse("invalid_plan_request", "Objective must contain 5–6,000 characters."));
+      const principal = requirePrincipal(request);
+      try {
+        const created = await createTaskPlan(db, config, { workspaceId: principal.workspaceId, userId: principal.userId, objective: parsed.data.objective, ...(parsed.data.providerId ? { providerOverride: parsed.data.providerId } : {}) });
+        return reply.code(201).send({ success: true, data: created });
+      } catch (error) {
+        request.log.error({ err: error }, "Task planning failed");
+        return reply.code(503).send(errorResponse("planning_unavailable", "KAAL could not prepare the plan. Check provider configuration and try again."));
+      }
+    });
+
+    api.get("/tasks", async (request) => {
+      const principal = requirePrincipal(request);
+      const rows = await db`SELECT id, objective, status, plan, pause_reason, created_at, updated_at FROM tasks WHERE workspace_id = ${principal.workspaceId}::uuid ORDER BY created_at DESC LIMIT 100`;
+      return { success: true, data: rows };
+    });
+
+    api.get("/tasks/:id", async (request, reply) => {
+      const principal = requirePrincipal(request);
+      const { id } = request.params as { id: string };
+      const [task] = await db`SELECT * FROM tasks WHERE id = ${id}::uuid AND workspace_id = ${principal.workspaceId}::uuid`;
+      if (!task) return reply.code(404).send(errorResponse("task_not_found", "Task not found."));
+      const [steps, approvals] = await Promise.all([
+        db`SELECT id, step_order, title, description, status, risk_level, environment, requires_approval, proposed_action FROM task_steps WHERE task_id = ${id}::uuid ORDER BY step_order`,
+        db`SELECT id, step_id, decision, action_hash, requested_at, expires_at, decided_at FROM approvals WHERE task_id = ${id}::uuid ORDER BY requested_at`
+      ]);
+      return { success: true, data: { ...task, steps, approvals } };
+    });
+
+    api.get("/approvals", async (request) => {
+      const principal = requirePrincipal(request);
+      const rows = await db`
+        SELECT a.id, a.task_id, a.step_id, a.action_hash, a.decision, a.requested_at, a.expires_at, s.title, s.description, s.proposed_action, s.risk_level
+        FROM approvals a JOIN task_steps s ON s.id = a.step_id
+        WHERE a.workspace_id = ${principal.workspaceId}::uuid AND a.decision = 'pending' AND a.expires_at > now()
+        ORDER BY a.requested_at DESC LIMIT 100
+      `;
+      return { success: true, data: rows };
+    });
+
+    api.post("/approvals/:id/decision", async (request, reply) => {
+      const parsed = ApprovalDecisionInput.safeParse(request.body);
+      if (!parsed.success) return reply.code(400).send(errorResponse("invalid_approval", "Decision and action hash are required."));
+      const principal = requirePrincipal(request);
+      const updated = await db.begin(async (tx) => {
+        const [approval] = await tx`
+          SELECT a.*, s.action_hash AS current_action_hash
+          FROM approvals a JOIN task_steps s ON s.id = a.step_id
+          WHERE a.id = ${(request.params as { id: string }).id}::uuid AND a.workspace_id = ${principal.workspaceId}::uuid
+          FOR UPDATE OF a, s
+        `;
+        if (!approval || (approval as { decision: string }).decision !== "pending" || new Date(String((approval as { expires_at: string }).expires_at)).getTime() <= Date.now()) return null;
+        if ((approval as { action_hash: string }).action_hash !== parsed.data.actionHash || (approval as { current_action_hash: string }).current_action_hash !== parsed.data.actionHash) return "stale" as const;
+        await tx`UPDATE approvals SET decision = ${parsed.data.decision}, decided_at = now(), decided_by = ${principal.userId}::uuid WHERE id = ${(approval as { id: string }).id}::uuid`;
+        await tx`UPDATE task_steps SET status = ${parsed.data.decision} WHERE id = ${(approval as { step_id: string }).step_id}::uuid`;
+        const taskStatus = parsed.data.decision === "rejected" ? "cancelled" : "paused";
+        await tx`UPDATE tasks SET status = ${taskStatus}, pause_reason = ${parsed.data.decision === "approved" ? "Approval recorded; an execution adapter must be enabled before this step can run." : "A proposed action was rejected by the owner."}, updated_at = now() WHERE id = ${(approval as { task_id: string }).task_id}::uuid`;
+        await tx`INSERT INTO audit_events (workspace_id, actor_user_id, task_id, action, resource_type, resource_id, metadata)
+          VALUES (${principal.workspaceId}::uuid, ${principal.userId}::uuid, ${(approval as { task_id: string }).task_id}::uuid, ${`approval.${parsed.data.decision}`}, 'approval', ${(approval as { id: string }).id}, ${tx.json({ actionHash: parsed.data.actionHash })})`;
+        return "ok" as const;
+      });
+      if (updated === "stale") return reply.code(409).send(errorResponse("approval_action_changed", "The proposed action changed. This approval is no longer valid."));
+      if (!updated) return reply.code(404).send(errorResponse("approval_not_pending", "Approval was not found, has expired, or was already decided."));
+      return { success: true, data: { decision: parsed.data.decision, executionStarted: false, note: "The decision is recorded. This release does not execute external actions yet." } };
+    });
+
+    api.get("/memory", async (request) => {
+      const principal = requirePrincipal(request);
+      const query = (request.query as { q?: string }).q;
+      const data = query ? await searchMemories(db, principal.workspaceId, query) : await listMemories(db, principal.workspaceId);
+      return { success: true, data };
+    });
+
+    api.post("/memory", async (request, reply) => {
+      const parsed = MemoryInput.safeParse(request.body);
+      if (!parsed.success) return reply.code(400).send(errorResponse("invalid_memory", "Memory details are invalid."));
+      const principal = requirePrincipal(request);
+      const memory = await createMemory(db, { workspaceId: principal.workspaceId, userId: principal.userId, ...parsed.data });
+      await db`INSERT INTO audit_events (workspace_id, actor_user_id, action, resource_type, resource_id) VALUES (${principal.workspaceId}::uuid, ${principal.userId}::uuid, 'memory.created', 'memory', ${memory.id})`;
+      return reply.code(201).send({ success: true, data: memory });
+    });
+
+    api.delete("/memory/:id", async (request, reply) => {
+      const principal = requirePrincipal(request);
+      const id = (request.params as { id: string }).id;
+      const rows = await db`DELETE FROM memories WHERE id = ${id}::uuid AND workspace_id = ${principal.workspaceId}::uuid RETURNING id`;
+      if (!rows.length) return reply.code(404).send(errorResponse("memory_not_found", "Memory not found."));
+      await db`INSERT INTO audit_events (workspace_id, actor_user_id, action, resource_type, resource_id) VALUES (${principal.workspaceId}::uuid, ${principal.userId}::uuid, 'memory.deleted', 'memory', ${id})`;
+      return { success: true, data: { deleted: true } };
+    });
+
+    api.get("/integrations", async () => ({
+      success: true,
+      data: [
+        { id: "whatsapp_business", name: "WhatsApp Business", type: "official", configured: Boolean(config.whatsapp.accessToken && config.whatsapp.phoneNumberId && config.whatsapp.appSecret), status: config.whatsapp.accessToken && config.whatsapp.phoneNumberId ? "configured" : "needs_configuration", note: "Meta Cloud API only; inbound webhook events are queued for the worker." },
+        ...config.providers.map((provider) => ({ id: `model:${provider.id}`, name: provider.name, type: "ai_provider", configured: Boolean(provider.apiKey), status: provider.apiKey ? "connected" : "needs_api_key", model: provider.model }))
+      ]
+    }));
+
+    api.post("/integrations/whatsapp/contacts", async (request, reply) => {
+      const parsed = WhatsAppContactInput.safeParse(request.body);
+      if (!parsed.success) return reply.code(400).send(errorResponse("invalid_whatsapp_contact", "Use a WhatsApp ID with 8–15 digits."));
+      const principal = requirePrincipal(request);
+      const waId = parsed.data.waId.replace(/^\+/, "");
+      const [contact] = await db`
+        INSERT INTO whatsapp_contacts (workspace_id, user_id, wa_id, label)
+        VALUES (${principal.workspaceId}::uuid, ${principal.userId}::uuid, ${waId}, ${parsed.data.label ?? null})
+        ON CONFLICT (workspace_id, wa_id) DO UPDATE SET user_id = EXCLUDED.user_id, label = EXCLUDED.label, enabled = true
+        RETURNING id, wa_id, label, enabled, created_at
+      `;
+      return reply.code(201).send({ success: true, data: contact });
+    });
+
+    api.get("/integrations/whatsapp/contacts", async (request) => {
+      const principal = requirePrincipal(request);
+      const contacts = await db`SELECT id, wa_id, label, enabled, created_at FROM whatsapp_contacts WHERE workspace_id = ${principal.workspaceId}::uuid ORDER BY created_at DESC`;
+      return { success: true, data: contacts };
+    });
+
+    api.delete("/integrations/whatsapp/contacts/:id", async (request, reply) => {
+      const principal = requirePrincipal(request);
+      const id = (request.params as { id: string }).id;
+      const deleted = await db`UPDATE whatsapp_contacts SET enabled = false WHERE id = ${id}::uuid AND workspace_id = ${principal.workspaceId}::uuid RETURNING id`;
+      if (!deleted.length) return reply.code(404).send(errorResponse("contact_not_found", "WhatsApp contact not found."));
+      return { success: true, data: { disconnected: true } };
+    });
+
+    api.get("/devices", async (request) => {
+      const principal = requirePrincipal(request);
+      const rows = await db`SELECT id, name, platform, granted_capabilities, CASE WHEN status <> 'revoked' AND last_seen_at < now() - interval '5 minutes' THEN 'offline' ELSE status END AS status, last_seen_at, created_at FROM devices WHERE workspace_id = ${principal.workspaceId}::uuid ORDER BY created_at DESC`;
+      return { success: true, data: rows };
+    });
+
+    api.post("/devices/pairing", async (request, reply) => {
+      const parsed = PairingCreateInput.safeParse(request.body ?? {});
+      if (!parsed.success) return reply.code(400).send(errorResponse("invalid_pairing_request", "Pairing capability list is invalid."));
+      const principal = requirePrincipal(request);
+      const code = randomToken(9).replace(/[-_]/g, "X").slice(0, 12).toUpperCase();
+      const capabilities = [...new Set(parsed.data.capabilities.filter((capability) => allowedDeviceCapabilities.has(capability)))];
+      await db`INSERT INTO device_pairing_codes (workspace_id, code_hash, granted_capabilities, expires_at) VALUES (${principal.workspaceId}::uuid, ${sha256(code)}, ${capabilities}, now() + interval '5 minutes')`;
+      return reply.code(201).send({ success: true, data: { code, expiresInSeconds: 300, grantedCapabilities: capabilities, note: "This one-time code expires in five minutes. Share it only with your own paired KAAL companion." } });
+    });
+
+    api.delete("/devices/:id", async (request, reply) => {
+      const principal = requirePrincipal(request);
+      const id = (request.params as { id: string }).id;
+      const rows = await db`UPDATE devices SET status = 'revoked', revoked_at = now() WHERE id = ${id}::uuid AND workspace_id = ${principal.workspaceId}::uuid RETURNING id`;
+      if (!rows.length) return reply.code(404).send(errorResponse("device_not_found", "Device not found."));
+      return { success: true, data: { revoked: true } };
+    });
+  }, { prefix: "/api/v1" });
+
+  app.setErrorHandler((error, request, reply) => {
+    request.log.error({ err: error }, "Unhandled request error");
+    const status = error.statusCode && error.statusCode >= 400 && error.statusCode <= 599 ? error.statusCode : 500;
+    return reply.code(status).send(errorResponse(status >= 500 ? "internal_error" : "bad_request", status >= 500 ? "An unexpected KAAL API error occurred." : error.message));
+  });
+
+  return app;
+}

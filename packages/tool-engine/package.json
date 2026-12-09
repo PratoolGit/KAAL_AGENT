@@ -1,0 +1,10 @@
+{
+  "name": "@kaal/tool-engine",
+  "version": "0.1.0",
+  "type": "module",
+  "dependencies": { "@kaal/contracts": "0.1.0" },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "scripts": { "build": "tsc -p tsconfig.json", "typecheck": "tsc -p tsconfig.json --noEmit", "test": "vitest run" },
+  "devDependencies": { "typescript": "^7.0.2", "vitest": "^4.0.15" }
+}
