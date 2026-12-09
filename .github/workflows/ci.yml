@@ -19,7 +19,9 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
+      - name: Update npm to a peer-resolution-safe release
+        run: npm install --global npm@11.21.2
       - name: Install dependencies
         run: npm install
       - name: Typecheck
