@@ -30,7 +30,13 @@ Failure:
 | GET | `/api/v1/conversations/:id/messages` | Persisted conversation messages |
 | POST | `/api/v1/agent/plan` | `{ objective, providerId? }` |
 | GET | `/api/v1/tasks` | Recent tasks |
-| GET | `/api/v1/tasks/:id` | Task, steps, approval summaries |
+| GET | `/api/v1/tasks/:id` | Task, steps, outputs, approval summaries |
+| POST | `/api/v1/tasks/:id/run` | Queue an eligible paused task |
+| POST | `/api/v1/tasks/:id/pause` | Pause a queued/running task |
+| POST | `/api/v1/tasks/:id/resume` | Resume after checking pending approvals |
+| POST | `/api/v1/tasks/:id/cancel` | Request cancellation |
+| POST | `/api/v1/tasks/:id/retry` | Retry only failed idempotent tools within their attempt budget |
+| GET | `/api/v1/tasks/:id/events` | Ordered task execution event history |
 | GET | `/api/v1/approvals` | Pending unexpired approvals |
 | POST | `/api/v1/approvals/:id/decision` | `{ decision: "approved"\|"rejected", actionHash }` |
 | GET | `/api/v1/memory` | Memory list; optional `?q=` search |
@@ -51,6 +57,12 @@ Failure:
 ## Status semantics
 
 `/api/v1/status` deliberately distinguishes implemented features from planned or unavailable capabilities. For example, `windowsCompanion: "pairing_protocol"` means pairing and revocation are present; it does not mean local file operations or arbitrary desktop control are available.
+
+## Execution semantics
+
+The API exposes only tools registered by the server. Planner output contains an exact tool ID and structured input; unknown tools or schema-invalid input are rejected. Worker execution rechecks capability policy and exact approval status. The current built-ins are `memory.search`, `task.list`, and approval-gated `memory.save`. Unsupported local/cloud-browser steps are recorded as manual steps and are not dispatched.
+
+Tasks are queued automatically when they contain executable steps and have no pending approvals. A task with approvals waits until every required approval is resolved. Approval expiry blocks that step. The worker persists leases, checkpoints, outputs, and events. Automatic recovery/retry is limited to idempotent tools; non-idempotent ambiguous outcomes require manual review.
 
 ## Approval semantics
 

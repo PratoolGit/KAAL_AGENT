@@ -9,7 +9,7 @@ npm test
 npm run build
 ```
 
-The initial unit suite covers shared task-state contracts, tool grants and policy decisions, planner risk classification, provider selection, and WhatsApp signature/event extraction.
+The unit suite covers shared task-state contracts, tool grants and policy decisions, planner risk classification, provider selection/fallback filtering, tool registry schemas, idempotency-aware recovery rules, and WhatsApp signature/event extraction.
 
 ## Database checks
 
@@ -20,7 +20,11 @@ Use a dedicated PostgreSQL database for development/test. Apply the migration wi
 - `GET /api/v1/status` requires a valid KAAL bearer token.
 - Memory create/search/delete is workspace-scoped.
 - Conversations and messages survive API restarts.
-- Task plans and approval decisions survive API/worker restarts.
+- Task plans, step output/checkpoints, approval decisions, and task events survive API/worker restarts.
+- Only registered tool IDs and schema-valid tool inputs are executed.
+- `memory.save` cannot run without its exact, unexpired approval.
+- Worker recovery requeues idempotent reads but does not replay non-idempotent writes.
+- Pause, resume, cancellation, retry limits, dependency blocking, and approval expiry update the task lifecycle accurately.
 - A device pairing code is single-use, expires, and cannot be used to expand its original grants.
 
 ## WhatsApp test outline

@@ -23,8 +23,12 @@
 - [x] Chat history and relevant-memory retrieval.
 - [x] Structured task planning and plan persistence.
 - [x] Backend risk reclassification and exact-action approval records.
-- [ ] Tool registry, validated tool-call loop, and execution sandbox.
-- [ ] Durable task worker, checkpoints, cancellation, retry, and verification.
+- [x] Allowlisted tool registry with Zod input validation and backend capability policy.
+- [x] Durable task worker with leases, checkpoints, outputs, and event history.
+- [x] Pause/resume/cancel controls and idempotency-bounded retries/recovery.
+- [x] Exact-action approvals gate protected built-in memory writes.
+- [ ] General execution sandbox and external connector dispatch.
+- [ ] Broad post-action verification and WebSocket event replay.
 - [ ] WebSocket event log and real-time task progress.
 
 ## M4 — Intelligence and memory (foundation slice)
@@ -53,9 +57,11 @@
 
 ## M7 — Durable autonomy
 
-- [ ] Database-backed task orchestration and background workers.
-- [ ] Scheduler, durable events, retries, recovery checkpoints, and cancellation.
-- [ ] Policy-aware execution dispatch and outcome verification.
+- [x] Initial database-backed task orchestration and background worker.
+- [x] Durable task events, step checkpoints, leases, retry/recovery policy, and cancellation.
+- [x] Policy-aware dispatch for the three initial built-in tools.
+- [ ] Scheduler for time/event-triggered tasks.
+- [ ] General connector dispatch, parallel orchestration, and external outcome verification.
 
 ## M8 — Ecosystem
 

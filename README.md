@@ -3,7 +3,7 @@
 KAAL is a persistent personal AI assistant designed to understand objectives, plan multi-step work, remember useful context, route requests across model providers, and act through explicitly authorized cloud integrations and paired local devices.
 
 <aside>
-  **KAAL Alpha · Foundation build** — this repository currently contains a working foundation for authenticated chat, automatic model routing, PostgreSQL-backed long-term memory, durable task plans, exact-action approval records, WhatsApp Business webhook intake, and a React control panel. It is not yet the complete KAAL product described in the SRS.
+  **KAAL Alpha · Foundation + Agent Execution Engine** — the repository includes authenticated chat, automatic model routing, PostgreSQL-backed long-term memory, structured plans, an allowlisted built-in tool registry, a durable task worker with checkpoints and recovery, exact-action approvals, official WhatsApp Business webhook intake, and a React control panel. It is not yet the complete KAAL product described in the SRS.
 </aside>
 
 ## Product principles
@@ -25,7 +25,9 @@ KAAL is a persistent personal AI assistant designed to understand objectives, pl
 | Gemini, Groq, NVIDIA NIM targets | Configuration examples included; requires valid provider keys and model access |
 | Provider fallback | Implemented for failed model-generation requests; no external action retry |
 | Long-term memory | PostgreSQL create, search, list, and delete; injected into chat context |
-| Task planning | Structured plans persisted with steps, risk labels, and dependencies |
+| Task planning | Structured plans persisted with validated tool inputs, risk labels, and dependencies |
+| Agent execution engine | Durable database worker, leases, checkpoints, task events, pause/resume/cancel, safe retries |
+| Built-in tools | `memory.search`, `task.list`, and approval-gated `memory.save` |
 | Approval foundation | Pending approval records; approval bound to the exact proposed action hash |
 | WhatsApp Business | Meta webhook verification, HMAC validation, idempotent inbox, background reply worker |
 | Windows companion pairing | One-time pairing code, device token hashing, scoped capability grants, heartbeat, revoke |
@@ -98,7 +100,7 @@ npm run dev:web
 
 Open `http://localhost:5173`. The browser asks for the KAAL workspace API token. The token remains in session storage for the current browser session.
 
-Start the background worker in another terminal when using WhatsApp Business:
+Start the background worker in another terminal. It processes KAAL task steps and the WhatsApp Business inbox:
 
 ```bash
 npm run dev:worker
@@ -157,7 +159,7 @@ All `/api/v1/*` routes require `Authorization: Bearer <KAAL_API_TOKEN>`.
 | POST | `/device/heartbeat` | Device-token heartbeat |
 | GET/POST | `/webhooks/whatsapp` | Meta verification and webhook intake |
 
-OpenAPI generation and Google OAuth endpoints are part of the next API-contract milestone.
+Execution routes include `POST /tasks/:id/run`, `/pause`, `/resume`, `/cancel`, `/retry`, and `GET /tasks/:id/events`. The worker must be running for queued task steps to execute. OpenAPI generation and Google OAuth endpoints are part of the next API-contract milestone.
 
 ## Development commands
 
@@ -166,6 +168,12 @@ npm run typecheck
 npm test
 npm run build
 ```
+
+## Built-in execution tools
+
+The initial registry exposes three server-side tools. `memory.search` and `task.list` are read-only and idempotent. `memory.save` writes long-term memory and always requires approval. Every model-proposed tool ID and input is validated against the registry; backend permissions are checked again at execution time. Unknown tools and unsupported `cloud_browser` / `windows_local` steps remain manual. There is no arbitrary shell, script, email, browser, or Windows action execution in this release.
+
+Task steps are claimed through PostgreSQL row locks and expiring leases. The worker persists step output/checkpoints and a task event timeline. Only idempotent built-in tools can be replayed after an interruption; ambiguous non-idempotent work is marked failed for manual review. Expired approvals block their step and pause the task.
 
 ## Security notes
 

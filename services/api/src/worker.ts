@@ -5,9 +5,12 @@ import type { Database } from "./db.js";
 import { completeChat } from "./ai/router.js";
 import { buildChatSystemPrompt } from "./agent/prompts.js";
 import { searchMemories } from "./memory/service.js";
+import { randomToken } from "./security.js";
+import { expirePendingApprovals, recoverInterruptedSteps, runNextTaskStep } from "./execution/engine.js";
 
 const config = loadConfig();
 const db = createDatabase(config);
+const workerId = `kaal-worker-${process.pid}-${randomToken(6)}`;
 
 async function claimInboxItem(database: Database) {
   return database.begin(async (tx) => {
@@ -86,6 +89,8 @@ process.once("SIGTERM", () => { stopped = true; });
 
 try {
   await ensureBootstrapWorkspace(db, config);
+  const recovered = await recoverInterruptedSteps(db);
+  if (recovered.requeued || recovered.failed) console.warn(`Recovered task steps: ${recovered.requeued} requeued, ${recovered.failed} marked failed for manual review.`);
   const interrupted = await db`
     UPDATE whatsapp_inbox
     SET status = 'failed',
@@ -96,11 +101,13 @@ try {
     RETURNING id
   `;
   if (interrupted.length) console.warn(`Marked ${interrupted.length} interrupted WhatsApp item(s) for manual review; no automatic resend was attempted.`);
-  console.info("KAAL worker started; waiting for durable WhatsApp inbox events.");
+  console.info(`KAAL worker ${workerId} started; task execution and WhatsApp inbox processing are active.`);
   while (!stopped) {
+    await expirePendingApprovals(db);
+    const didTaskWork = await runNextTaskStep(db, workerId);
     const item = await claimInboxItem(db);
     if (item) await processInboxItem(item as Record<string, unknown>);
-    else await new Promise((resolve) => setTimeout(resolve, 1500));
+    else if (!didTaskWork) await new Promise((resolve) => setTimeout(resolve, 1200));
   }
 } finally {
   await db.end({ timeout: 5 });

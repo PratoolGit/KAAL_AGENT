@@ -12,6 +12,7 @@ import { buildChatSystemPrompt } from "./agent/prompts.js";
 import { createTaskPlan } from "./agent/planner.js";
 import { createMemory, listMemories, searchMemories } from "./memory/service.js";
 import { extractInboundTextEvents, verifyMetaSignature } from "./whatsapp/signature.js";
+import { cancelTask, getTaskEvents, pauseTask, resumeTask, retryTask } from "./execution/engine.js";
 
 const ChatInput = z.object({ message: z.string().trim().min(1).max(12000), conversationId: z.string().uuid().optional(), providerId: z.string().max(80).optional() });
 const PlanInput = z.object({ objective: z.string().trim().min(5).max(6000), providerId: z.string().max(80).optional() });
@@ -233,16 +234,73 @@ export function buildServer({ config, db }: AppDependencies): FastifyInstance {
       return { success: true, data: rows };
     });
 
+    api.post("/tasks/:id/run", async (request, reply) => {
+      const principal = requirePrincipal(request);
+      const parsedId = z.string().uuid().safeParse((request.params as { id: string }).id);
+      if (!parsedId.success) return reply.code(400).send(errorResponse("invalid_task_id", "Task identifier is invalid."));
+      const result = await resumeTask(db, principal.workspaceId, parsedId.data);
+      if (result === "approvals_pending") return reply.code(409).send(errorResponse("approvals_pending", "Resolve all pending approvals before running this task."));
+      if (result !== "resumed") return reply.code(409).send(errorResponse("task_not_runnable", "This task has no executable steps ready to run."));
+      return { success: true, data: { status: "queued", message: "Task queued for the execution worker." } };
+    });
+
+    api.post("/tasks/:id/pause", async (request, reply) => {
+      const principal = requirePrincipal(request);
+      const parsedId = z.string().uuid().safeParse((request.params as { id: string }).id);
+      if (!parsedId.success) return reply.code(400).send(errorResponse("invalid_task_id", "Task identifier is invalid."));
+      const paused = await pauseTask(db, principal.workspaceId, parsedId.data);
+      if (!paused) return reply.code(409).send(errorResponse("task_not_pausable", "Task is not queued or running."));
+      return { success: true, data: { pauseRequested: true } };
+    });
+
+    api.post("/tasks/:id/resume", async (request, reply) => {
+      const principal = requirePrincipal(request);
+      const parsedId = z.string().uuid().safeParse((request.params as { id: string }).id);
+      if (!parsedId.success) return reply.code(400).send(errorResponse("invalid_task_id", "Task identifier is invalid."));
+      const result = await resumeTask(db, principal.workspaceId, parsedId.data);
+      if (result === "approvals_pending") return reply.code(409).send(errorResponse("approvals_pending", "Resolve all pending approvals before resuming this task."));
+      if (result !== "resumed") return reply.code(409).send(errorResponse("task_not_resumable", "This task has no resumable executable steps."));
+      return { success: true, data: { status: "queued" } };
+    });
+
+    api.post("/tasks/:id/cancel", async (request, reply) => {
+      const principal = requirePrincipal(request);
+      const parsedId = z.string().uuid().safeParse((request.params as { id: string }).id);
+      if (!parsedId.success) return reply.code(400).send(errorResponse("invalid_task_id", "Task identifier is invalid."));
+      const cancelled = await cancelTask(db, principal.workspaceId, parsedId.data);
+      if (!cancelled) return reply.code(404).send(errorResponse("task_not_cancellable", "Task was not found or is already terminal."));
+      return { success: true, data: { cancellationRequested: true } };
+    });
+
+    api.post("/tasks/:id/retry", async (request, reply) => {
+      const principal = requirePrincipal(request);
+      const parsedId = z.string().uuid().safeParse((request.params as { id: string }).id);
+      if (!parsedId.success) return reply.code(400).send(errorResponse("invalid_task_id", "Task identifier is invalid."));
+      const result = await retryTask(db, principal.workspaceId, parsedId.data);
+      if (result === "not_found") return reply.code(404).send(errorResponse("task_not_retryable", "Task is not in a retryable failed state."));
+      if (result === "unsafe") return reply.code(409).send(errorResponse("retry_not_safe", "The failed step is non-idempotent or has exhausted its retry limit. Review its outcome manually."));
+      return { success: true, data: { status: "queued" } };
+    });
+
     api.get("/tasks/:id", async (request, reply) => {
       const principal = requirePrincipal(request);
       const { id } = request.params as { id: string };
       const [task] = await db`SELECT * FROM tasks WHERE id = ${id}::uuid AND workspace_id = ${principal.workspaceId}::uuid`;
       if (!task) return reply.code(404).send(errorResponse("task_not_found", "Task not found."));
       const [steps, approvals] = await Promise.all([
-        db`SELECT id, step_order, title, description, status, risk_level, environment, requires_approval, proposed_action FROM task_steps WHERE task_id = ${id}::uuid ORDER BY step_order`,
+        db`SELECT id, step_order, title, description, status, risk_level, environment, requires_approval, proposed_action, tool_id, tool_input, output, error_code FROM task_steps WHERE task_id = ${id}::uuid ORDER BY step_order`,
         db`SELECT id, step_id, decision, action_hash, requested_at, expires_at, decided_at FROM approvals WHERE task_id = ${id}::uuid ORDER BY requested_at`
       ]);
       return { success: true, data: { ...task, steps, approvals } };
+    });
+
+    api.get("/tasks/:id/events", async (request, reply) => {
+      const principal = requirePrincipal(request);
+      const parsedId = z.string().uuid().safeParse((request.params as { id: string }).id);
+      if (!parsedId.success) return reply.code(400).send(errorResponse("invalid_task_id", "Task identifier is invalid."));
+      const [task] = await db`SELECT id FROM tasks WHERE id = ${parsedId.data}::uuid AND workspace_id = ${principal.workspaceId}::uuid`;
+      if (!task) return reply.code(404).send(errorResponse("task_not_found", "Task not found."));
+      return { success: true, data: await getTaskEvents(db, principal.workspaceId, parsedId.data) };
     });
 
     api.get("/approvals", async (request) => {
@@ -271,8 +329,15 @@ export function buildServer({ config, db }: AppDependencies): FastifyInstance {
         if ((approval as { action_hash: string }).action_hash !== parsed.data.actionHash || (approval as { current_action_hash: string }).current_action_hash !== parsed.data.actionHash) return "stale" as const;
         await tx`UPDATE approvals SET decision = ${parsed.data.decision}, decided_at = now(), decided_by = ${principal.userId}::uuid WHERE id = ${(approval as { id: string }).id}::uuid`;
         await tx`UPDATE task_steps SET status = ${parsed.data.decision} WHERE id = ${(approval as { step_id: string }).step_id}::uuid`;
-        const taskStatus = parsed.data.decision === "rejected" ? "cancelled" : "paused";
-        await tx`UPDATE tasks SET status = ${taskStatus}, pause_reason = ${parsed.data.decision === "approved" ? "Approval recorded; an execution adapter must be enabled before this step can run." : "A proposed action was rejected by the owner."}, updated_at = now() WHERE id = ${(approval as { task_id: string }).task_id}::uuid`;
+        const taskId = (approval as { task_id: string }).task_id;
+        if (parsed.data.decision === "rejected") {
+          await tx`UPDATE task_steps SET status = 'cancelled' WHERE task_id = ${taskId}::uuid AND status IN ('pending','approved','awaiting_approval','manual_required')`;
+          await tx`UPDATE tasks SET status = 'cancelled', cancel_requested_at = now(), pause_reason = 'A proposed action was rejected by the owner.', updated_at = now() WHERE id = ${taskId}::uuid`;
+        } else {
+          const [remaining] = await tx`SELECT count(*)::int AS total FROM approvals WHERE task_id = ${taskId}::uuid AND decision = 'pending' AND expires_at > now()`;
+          const nextStatus = Number((remaining as { total: number }).total) > 0 ? 'awaiting_approval' : 'queued';
+          await tx`UPDATE tasks SET status = ${nextStatus}, pause_reason = NULL, updated_at = now() WHERE id = ${taskId}::uuid`;
+        }
         await tx`INSERT INTO audit_events (workspace_id, actor_user_id, task_id, action, resource_type, resource_id, metadata)
           VALUES (${principal.workspaceId}::uuid, ${principal.userId}::uuid, ${(approval as { task_id: string }).task_id}::uuid, ${`approval.${parsed.data.decision}`}, 'approval', ${(approval as { id: string }).id}, ${tx.json({ actionHash: parsed.data.actionHash })})`;
         return "ok" as const;
@@ -293,7 +358,7 @@ export function buildServer({ config, db }: AppDependencies): FastifyInstance {
       const parsed = MemoryInput.safeParse(request.body);
       if (!parsed.success) return reply.code(400).send(errorResponse("invalid_memory", "Memory details are invalid."));
       const principal = requirePrincipal(request);
-      const memory = await createMemory(db, { workspaceId: principal.workspaceId, userId: principal.userId, ...parsed.data });
+      const memory = await createMemory(db, { workspaceId: principal.workspaceId, userId: principal.userId, category: parsed.data.category, content: parsed.data.content, importance: parsed.data.importance, ...(parsed.data.expiresAt !== undefined ? { expiresAt: parsed.data.expiresAt } : {}) });
       await db`INSERT INTO audit_events (workspace_id, actor_user_id, action, resource_type, resource_id) VALUES (${principal.workspaceId}::uuid, ${principal.userId}::uuid, 'memory.created', 'memory', ${memory.id})`;
       return reply.code(201).send({ success: true, data: memory });
     });
@@ -370,8 +435,8 @@ export function buildServer({ config, db }: AppDependencies): FastifyInstance {
 
   app.setErrorHandler((error, request, reply) => {
     request.log.error({ err: error }, "Unhandled request error");
-    const status = error.statusCode && error.statusCode >= 400 && error.statusCode <= 599 ? error.statusCode : 500;
-    return reply.code(status).send(errorResponse(status >= 500 ? "internal_error" : "bad_request", status >= 500 ? "An unexpected KAAL API error occurred." : error.message));
+    const status = error instanceof Error && "statusCode" in error && typeof error.statusCode === "number" && error.statusCode >= 400 && error.statusCode <= 599 ? error.statusCode : 500;
+    return reply.code(status).send(errorResponse(status >= 500 ? "internal_error" : "bad_request", status >= 500 ? "An unexpected KAAL API error occurred." : (error instanceof Error ? error.message : "Invalid request.")));
   });
 
   return app;

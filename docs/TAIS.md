@@ -9,10 +9,10 @@
 |---|---|---|
 | `apps/web` | Workspace control panel | Vite dev server / static build |
 | `services/api` | Auth gate, chat, memory, planning, integration metadata, approvals, device control | Fastify Node process |
-| `services/api/src/worker.ts` | Durable WhatsApp inbound processing and official reply send | Separate Node worker process |
+| `services/api/src/worker.ts` | Durable tool-step execution and WhatsApp inbound processing/reply | Separate Node worker process |
 | `packages/contracts` | Shared task, risk, memory, routing, and plan types | Build-time package |
 | `packages/tool-engine` | Capability grant, environment, approval policy | Backend policy package |
-| PostgreSQL | Conversations, tasks, approvals, devices, WhatsApp inbox, usage, audit | Required database |
+| PostgreSQL | Conversations, tasks, step leases/checkpoints/events, approvals, devices, WhatsApp inbox, usage, audit | Required database |
 
 The API and worker may be deployed independently but must share a database and the same workspace/bootstrap configuration. The API is stateless between requests except for database-owned state.
 
@@ -75,17 +75,25 @@ Request:
 { "objective": "Prepare a comparison of three suitable options" }
 ```
 
-The router requests a JSON plan. Zod validates the response, step count, environment, risk shape, and dependencies. The backend reclassifies risk using deterministic patterns. High-risk steps become `awaiting_approval` and receive a SHA-256 hash over the exact proposal fields. Other steps are saved as `pending`; the task is marked `paused` with an explicit reason because the action execution runtime is not yet enabled.
+The router requests a JSON plan containing an optional built-in tool ID and structured tool input per step. Zod validates step count, environment, risk, dependencies, and tool input against the registered tool schema. The backend reclassifies risk using deterministic patterns. Tool IDs are allowlisted; unknown tool IDs are rejected. Manual/unsupported steps are saved as `manual_required`. Executable steps are saved as `pending`; protected writes become `awaiting_approval`. A task is queued automatically when it contains executable steps and no approval is pending.
 
-An approval endpoint requires both the approval ID and action hash. It rechecks the stored hash and expiry under a database row lock. The approval endpoint records a decision only; it must not dispatch an external action until the future execution engine is wired to an independently validated capability.
+An approval endpoint requires both approval ID and action hash. It rechecks the stored hash and expiry under a database row lock. Approval is a prerequisite, not a capability grant. The worker independently checks the registered tool, server-side capability grants, and approval decision before executing. Approval expiry blocks the step and pauses the task.
 
-## 6. Memory protocol
+## 6. Execution protocol
+
+The initial built-in tool registry includes `memory.search`, `task.list`, and `memory.save`. Every tool declares identifier, description, Zod input schema, required capability, risk level, execution environment, approval requirement, and idempotency. Tool outputs are serialized as JSON and stored on the step; a checkpoint and lifecycle event are committed after completion.
+
+A separate worker claims eligible steps using `FOR UPDATE SKIP LOCKED`, with a per-step lease and bounded attempts. Dependencies must be completed before a step is eligible. The server-side permission engine rechecks the capability grant. A tool that requires approval is eligible only when a matching, unexpired approval row is marked approved. Manual steps are never passed to the executor.
+
+The worker supports pause/resume/cancel controls and retry of failed idempotent tools within their attempt budget. On restart, expired leases for idempotent tools can be requeued. Non-idempotent or exhausted steps are failed for manual review to avoid duplicate writes. Expired approvals become blocked and pause the task. This is the foundation engine; arbitrary external connectors, browser, Windows, and plugin execution are still future work.
+
+## 7. Memory protocol
 
 Memory writes require an explicit authenticated request. Records include workspace, owner, category, content, source, importance, and optional expiry. A generated English full-text vector is indexed using GIN. Search ranks full-text matches first, then importance and recency; substring matching provides a fallback. Search never crosses workspace IDs.
 
 Embeddings, automatic extraction, conflict resolution, and document memory are deferred. This version does not silently promote every chat message to long-term memory.
 
-## 7. Device pairing protocol
+## 8. Device pairing protocol
 
 1. The owner creates a code with an explicit list of capabilities.
 2. The API generates an opaque 12-character code, stores only its hash and capability list, and sets a five-minute expiry.
@@ -96,7 +104,7 @@ Embeddings, automatic extraction, conflict resolution, and document memory are d
 
 The capability grant list is captured at pairing-code creation and cannot be widened by the companion. Pairing does not yet expose file, browser, or application actions.
 
-## 8. WhatsApp Business protocol
+## 9. WhatsApp Business protocol
 
 - `GET /webhooks/whatsapp`: validates Meta's subscribe mode, verify token, and returns the challenge.
 - `POST /webhooks/whatsapp`: validates `X-Hub-Signature-256` against the exact raw body, extracts inbound text messages, and inserts events using unique `provider_message_id` to make webhook redelivery idempotent.
@@ -104,7 +112,7 @@ The capability grant list is captured at pairing-code creation and cannot be wid
 
 Unknown senders become `ignored`. Failure after an ambiguous send does not automatically retry because the provider may already have accepted the outbound message. A production retry/reconciliation strategy must use provider message IDs and delivery-status webhooks.
 
-## 9. API error envelope
+## 10. API error envelope
 
 ```json
 {
@@ -118,7 +126,7 @@ Unknown senders become `ignored`. Failure after an ambiguous send does not autom
 
 Public API error messages are stable and must not include secret material, authorization headers, or raw provider tokens. Internal logs may include sanitized correlation details only.
 
-## 10. Future extension contracts
+## 11. Future extension contracts
 
 The next implementation layers should add:
 

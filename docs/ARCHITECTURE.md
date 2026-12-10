@@ -12,7 +12,7 @@ services/api/             Fastify HTTP API, AI routing, memory, planning, WhatsA
 services/api/migrations/  PostgreSQL schema
 packages/contracts/       Shared task, memory, risk, and provider contracts
 packages/tool-engine/     Backend capability and approval policy
-workers (API workspace)   Durable WhatsApp inbox worker
+services/api/src/worker.ts   Durable task-step and WhatsApp inbox worker
  docs/                    SRS, architecture, security, roadmap, status
 ```
 
@@ -25,6 +25,7 @@ workers (API workspace)   Durable WhatsApp inbox worker
 5. Messages and provider-usage metadata are persisted in PostgreSQL.
 6. The task planner asks a model for a structured plan, validates its output, applies backend risk classification, persists the task and steps, and creates approval records for high-risk steps.
 7. Approval decisions are bound to the current action hash and written to the audit event table.
+8. A background worker claims eligible tool steps with PostgreSQL row locks and leases, revalidates capability grants, executes the registered tool, persists output/checkpoints, and appends an event.
 
 ## Model router
 
@@ -42,7 +43,13 @@ PostgreSQL stores structured memories with workspace and user ownership, categor
 
 The planner persists a task and one or more ordered steps. Server-side risk rules are applied in addition to model-supplied risk. High-risk actions create pending approvals. Approval decisions must include the exact action hash returned by the server. If the stored proposal hash no longer matches the current step hash, the decision is rejected.
 
-This release plans tasks and records approval decisions. It does not execute arbitrary tools or claim that an approved plan has been carried out. The execution worker, recovery/checkpoint engine, connector action dispatch, and result-verification layer remain future implementation milestones.
+This release now executes a deliberately small allowlist of built-in tools: `memory.search`, `task.list`, and `memory.save`. The first two are read-only/idempotent; persistent memory writes require an exact-action approval. Planner output is checked against Zod input schemas and unknown tool IDs are rejected. The worker persists leases, step attempts, checkpoints, outputs, and event history. It supports pause/resume/cancel/retry controls, approval expiry, and recovery that only replays idempotent tools. Arbitrary connector dispatch, browser automation, Windows actions, external side effects, and broad outcome verification remain future milestones.
+
+## Durable task execution
+
+The task worker claims one eligible step using `FOR UPDATE SKIP LOCKED`, checks dependencies, validates the registered tool input, rechecks the server-side capability policy, and confirms an unexpired approval when required. Step output and checkpoint metadata are persisted in PostgreSQL, with lifecycle events in `task_step_events`. Task state is recalculated after each step. A plan containing unsupported/manual steps pauses when the executable subset finishes.
+
+Each running step has a lease and bounded attempt count. On worker startup, interrupted idempotent tools may be safely requeued if their attempt budget remains. Non-idempotent or exhausted steps are marked failed with an ambiguous-outcome code; they are not blindly repeated. Approval expiry blocks its step and pauses the task. This is durable task state and bounded tool execution, not yet a general-purpose external action engine.
 
 ## Hybrid execution
 

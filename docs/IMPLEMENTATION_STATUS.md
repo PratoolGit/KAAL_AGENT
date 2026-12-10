@@ -1,6 +1,6 @@
 # KAAL Implementation Status
 
-**Repository state:** initial implementation commit
+**Repository state:** initial foundation + Agent Execution Engine milestone
 **Release target:** KAAL Alpha
 **Status legend:** `IMPLEMENTED` means code exists; `VERIFIED` requires automated or documented test evidence; `PLANNED` means not yet implemented.
 
@@ -16,7 +16,12 @@
 | Model router | IMPLEMENTED | Configured compatible providers, JSON capability filtering, priority order, fallback |
 | Provider usage | IMPLEMENTED | Provider/model, tokens where available, latency, fallback flag |
 | Memory | IMPLEMENTED | User-created/listed/searched/deleted; FTS and substring search |
-| Task planner | IMPLEMENTED | Structured plan validation, step persistence, deterministic risk pass |
+| Task planner | IMPLEMENTED | Structured plan validation, tool IDs/inputs, dependency validation, deterministic risk pass |
+| Tool registry | IMPLEMENTED | Zod input schemas, capability metadata, risk/approval flags, idempotency metadata |
+| Task execution worker | IMPLEMENTED | PostgreSQL row locks, leases, allowlisted tool execution, persisted outputs/checkpoints |
+| Task lifecycle controls | IMPLEMENTED | Run, pause, resume, cancel, safe retry, task events |
+| Recovery policy | IMPLEMENTED | Replay only idempotent tools; ambiguous non-idempotent steps fail for manual review |
+| Approval expiry | IMPLEMENTED | Expired approval blocks the step and pauses the task |
 | Approval records | IMPLEMENTED | Exact action hash, expiry, decision endpoint, audit metadata |
 | WhatsApp Business | IMPLEMENTED | Meta webhook verification/signature, deduplicated durable inbox, official API reply worker |
 | Device pairing | IMPLEMENTED | Five-minute one-time code, stored hashes, bound capabilities, heartbeat and revocation |
@@ -26,7 +31,7 @@
 ## Not implemented yet
 
 - Google OAuth/OIDC, secure refreshable sessions, multi-user/workspace APIs.
-- Full task execution engine, connector dispatch, checkpoint recovery, cancellation, verification evidence.
+- General external connector dispatch and broad outcome-verification framework.
 - Gmail, Calendar, Drive, Telegram, and generic integration execution.
 - Isolated cloud browser worker.
 - Windows local action runtime; pairing is protocol groundwork only.
@@ -39,4 +44,4 @@
 
 ## Verification record
 
-The initial commit is considered verified only for checks actually run in CI or the development environment. Record command outputs, commit SHA, workflow run URL, and any known failures here after validation. Do not mark a requirement `VERIFIED` just because a file or screen exists.
+Implemented means code is present, not that the feature is production-certified. Record command outputs, commit SHA, workflow run URL, and known failures here after CI. Do not mark a requirement `VERIFIED` just because a file or screen exists.

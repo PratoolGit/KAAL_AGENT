@@ -3,7 +3,9 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNo
 type Page = "chat" | "tasks" | "approvals" | "memory" | "integrations" | "devices" | "settings";
 type Message = { role: "user" | "assistant"; content: string };
 type ApiEnvelope<T> = { success: boolean; data?: T; error?: { code: string; message: string } };
-type Task = { id: string; objective: string; status: string; created_at?: string; plan: { summary?: string; steps?: Array<{ title: string; description: string; risk: string; environment: string; requiresApproval: boolean }> }; pause_reason?: string };
+type TaskStep = { id: string; step_order: number; title: string; description: string; status: string; risk_level: string; environment: string; requires_approval: boolean; tool_id?: string | null; output?: unknown; error_code?: string | null };
+type Task = { id: string; objective: string; status: string; created_at?: string; plan: { summary?: string; steps?: Array<{ title: string; description: string; risk: string; environment: string; requiresApproval: boolean }> }; pause_reason?: string; steps?: TaskStep[] };
+type TaskEvent = { id: string; event_type: string; message: string; created_at: string; metadata?: Record<string, unknown> };
 type Memory = { id: string; category: string; content: string; importance: number; updatedAt: string };
 type Approval = { id: string; task_id: string; action_hash: string; title: string; description: string; proposed_action?: string; risk_level: string; expires_at: string };
 type Status = { identity: { name: string; version: string }; routingMode: string; providers: Array<{ id: string; name: string; model: string; configured: boolean; enabled: boolean }>; capabilities: Record<string, boolean | string> };
@@ -214,8 +216,17 @@ function TasksPage({ api, connected, busy, setBusy, notify }: { api: ReturnType<
   const [objective, setObjective] = useState("");
   const [tasks, setTasks] = useState<Task[]>([]);
   const [selected, setSelected] = useState<Task | null>(null);
+  const [events, setEvents] = useState<TaskEvent[]>([]);
   const refresh = useCallback(async () => { if (!connected) return; try { setTasks(await api<Task[]>("/tasks")); } catch (error) { notify(error instanceof Error ? error.message : "Unable to load tasks"); } }, [api, connected, notify]);
   useEffect(() => { void refresh(); }, [refresh]);
+  useEffect(() => {
+    if (!selected?.id || !connected) return;
+    let active = true;
+    void Promise.all([api<Task>(`/tasks/${selected.id}`), api<TaskEvent[]>(`/tasks/${selected.id}/events`)])
+      .then(([detail, timeline]) => { if (active) { setSelected(detail); setEvents(timeline); } })
+      .catch(error => { if (active) notify(error instanceof Error ? error.message : "Unable to load task details"); });
+    return () => { active = false; };
+  }, [selected?.id, api, connected, notify]);
   const plan = async (event: FormEvent) => {
     event.preventDefault(); if (!objective.trim() || busy) return;
     setBusy(true);
@@ -223,16 +234,31 @@ function TasksPage({ api, connected, busy, setBusy, notify }: { api: ReturnType<
       const result = await api<{ taskId: string; status: string; plan: Task["plan"] }>("/agent/plan", { method: "POST", body: JSON.stringify({ objective }) });
       setObjective(""); await refresh();
       setSelected({ id: result.taskId, objective, status: result.status, plan: result.plan });
-      notify("Plan saved to your task history.");
+      notify(result.status === "queued" ? "Plan queued for KAAL's execution worker." : "Plan saved. Check the approval or task details.");
     } catch (error) { notify(error instanceof Error ? error.message : "Unable to create task plan"); }
     finally { setBusy(false); }
   };
+  const act = async (action: "run" | "pause" | "cancel" | "retry") => {
+    if (!selected) return;
+    try {
+      await api(`/tasks/${selected.id}/${action}`, { method: "POST" });
+      notify(action === "run" ? "Task queued." : action === "pause" ? "Pause requested." : action === "cancel" ? "Cancellation requested." : "Safe retry queued.");
+      const [detail, timeline] = await Promise.all([api<Task>(`/tasks/${selected.id}`), api<TaskEvent[]>(`/tasks/${selected.id}/events`)]);
+      setSelected(detail); setEvents(timeline); await refresh();
+    } catch (error) { notify(error instanceof Error ? error.message : `Unable to ${action} task`); }
+  };
+  const runnable = Boolean(selected?.steps?.some(step => Boolean(step.tool_id) && ["pending", "approved"].includes(step.status)));
   return <div className="page-content">
-    <PageHeading eyebrow="TASK ORCHESTRATION" title="Make it happen." subtitle="Turn an objective into a durable plan with clear steps and permission checks." />
-    <form className="task-prompt-card" onSubmit={plan}><div className="prompt-spark">✳</div><div className="task-prompt-copy"><label htmlFor="objective">What are we working on?</label><textarea id="objective" rows={3} placeholder="For example: Research three laptop options, compare their specifications, and prepare a recommendation…" value={objective} onChange={(e) => setObjective(e.target.value)} disabled={!connected || busy} /><div className="task-prompt-footer"><span>KAAL will prepare a plan. It will not execute external actions in this release.</span><button className="primary-button" type="submit" disabled={!connected || busy || objective.trim().length < 5}>{busy ? "Planning…" : "Create plan  ↗"}</button></div></div></form>
+    <PageHeading eyebrow="TASK ORCHESTRATION" title="Make it happen." subtitle="Turn an objective into a durable plan. KAAL runs only validated tools under server-side permissions." />
+    <form className="task-prompt-card" onSubmit={plan}><div className="prompt-spark">✳</div><div className="task-prompt-copy"><label htmlFor="objective">What are we working on?</label><textarea id="objective" rows={3} placeholder="For example: Find my saved project preferences and summarize them…" value={objective} onChange={(e) => setObjective(e.target.value)} disabled={!connected || busy} /><div className="task-prompt-footer"><span>Built-in tools can run automatically. Sensitive writes require your approval; external and local actions remain unavailable until their connectors are implemented.</span><button className="primary-button" type="submit" disabled={!connected || busy || objective.trim().length < 5}>{busy ? "Planning…" : "Create & run plan ↗"}</button></div></div></form>
     <div className="section-title-row"><div><div className="eyebrow">YOUR WORK</div><h2>Recent tasks <span>{tasks.length}</span></h2></div><button className="soft-button" onClick={() => void refresh()}>↻ Refresh</button></div>
-    <div className="task-list">{tasks.length ? tasks.map((task) => <button className="task-list-item" key={task.id} onClick={() => setSelected(task)}><span className="task-icon">◫</span><span className="task-main"><strong>{task.objective}</strong><small>{task.plan?.steps?.length ?? 0} steps · {new Date(task.created_at ?? Date.now()).toLocaleString()}</small></span><StatusPill status={task.status} /><span className="row-arrow">↗</span></button>) : <div className="empty-card"><span>◫</span><strong>No tasks yet</strong><p>Give KAAL an objective and it will turn it into a structured plan.</p></div>}</div>
-    {selected ? <div className="detail-panel"><div className="drawer-head"><div><div className="eyebrow">TASK DETAIL</div><strong>{selected.objective}</strong></div><button onClick={() => setSelected(null)}>×</button></div><StatusPill status={selected.status} /><p>{selected.plan?.summary}</p><div className="step-list">{selected.plan?.steps?.map((step, index) => <div className="step-row" key={`${index}-${step.title}`}><span className="step-number">{String(index + 1).padStart(2, "0")}</span><div><strong>{step.title}</strong><p>{step.description}</p><small>{step.environment.replaceAll("_", " ")} · {step.risk} risk {step.requiresApproval ? "· approval required" : ""}</small></div></div>)}</div><p className="notice-text">{selected.pause_reason ?? "Approval is recorded separately. Execution connectors are not enabled yet."}</p></div> : null}
+    <div className="task-list">{tasks.length ? tasks.map((task) => <button className="task-list-item" key={task.id} onClick={() => setSelected(task)}><span className="task-icon">◫</span><span className="task-main"><strong>{task.objective}</strong><small>{task.plan?.steps?.length ?? 0} steps · {new Date(task.created_at ?? Date.now()).toLocaleString()}</small></span><StatusPill status={task.status} /><span className="row-arrow">↗</span></button>) : <div className="empty-card"><span>◫</span><strong>No tasks yet</strong><p>Give KAAL an objective and it will turn it into a validated execution plan.</p></div>}</div>
+    {selected ? <div className="detail-panel"><div className="drawer-head"><div><div className="eyebrow">TASK DETAIL</div><strong>{selected.objective}</strong></div><button onClick={() => { setSelected(null); setEvents([]); }}>×</button></div><StatusPill status={selected.status} /><p>{selected.plan?.summary}</p>
+      <div className="step-list">{selected.steps?.length ? selected.steps.map((step) => <div className="step-row" key={step.id}><span className="step-number">{String(step.step_order + 1).padStart(2, "0")}</span><div><strong>{step.title}</strong><p>{step.description}</p><small>{step.environment.replaceAll("_", " ")} · {step.risk_level} risk · {step.tool_id ? `tool: ${step.tool_id}` : "manual step"} · {step.status.replaceAll("_", " ")}</small>{step.error_code ? <small className="step-error"> · {step.error_code}</small> : null}</div></div>) : selected.plan?.steps?.map((step, index) => <div className="step-row" key={`${index}-${step.title}`}><span className="step-number">{String(index + 1).padStart(2, "0")}</span><div><strong>{step.title}</strong><p>{step.description}</p><small>{step.environment.replaceAll("_", " ")} · {step.risk} risk {step.requiresApproval ? "· approval required" : ""}</small></div></div>)}</div>
+      {selected.pause_reason ? <p className="notice-text">{selected.pause_reason}</p> : null}
+      <div className="task-controls">{["queued", "running"].includes(selected.status) ? <><button className="soft-button" onClick={() => void act("pause")}>Pause</button><button className="danger-outline" onClick={() => void act("cancel")}>Cancel task</button></> : null}{selected.status === "paused" && runnable ? <button className="primary-button" onClick={() => void act("run")}>Resume execution ↗</button> : null}{selected.status === "failed" ? <button className="primary-button" onClick={() => void act("retry")}>Retry safe steps ↻</button> : null}{selected.status === "awaiting_approval" ? <button className="soft-button" onClick={() => window.dispatchEvent(new CustomEvent("kaal:navigate", { detail: "approvals" }))}>Review approvals ↗</button> : null}</div>
+      <div className="task-timeline"><div className="eyebrow">EXECUTION HISTORY</div>{events.length ? events.map((item) => <div className="timeline-item" key={item.id}><span className="timeline-dot" /><div><strong>{item.event_type.replaceAll(".", " ")}</strong><p>{item.message}</p><small>{new Date(item.created_at).toLocaleString()}</small></div></div>) : <p className="muted">Execution events will appear here as KAAL works through the plan.</p>}</div>
+    </div> : null}
   </div>;
 }
 
