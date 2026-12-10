@@ -189,7 +189,7 @@ function ChatPage({ api, connected, busy, setBusy, notify }: { api: ReturnType<t
               ["Think it through", "I have a decision to make. Help me compare options."],
               ["Remember this", "Save an important preference to my long-term memory."],
               ["Explore an idea", "Help me turn an idea into a practical first version."]
-            ].map(([label, text]) => <button className="suggestion-card" key={label} onClick={() => setDraft(text)}><strong>{label}</strong><span>{text}</span><b>↗</b></button>)}
+            ].map(([label, text]) => <button className="suggestion-card" key={label} onClick={() => setDraft(text ?? "")}><strong>{label}</strong><span>{text}</span><b>↗</b></button>)}
           </div>
         </div> : <div className="message-list">
           {messages.map((message, index) => <div className={`message-row ${message.role}`} key={`${index}-${message.content.slice(0, 12)}`}>
