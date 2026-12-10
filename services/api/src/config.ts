@@ -7,10 +7,13 @@ const ProviderSchema = z.object({
   capabilities: z.array(z.enum(["text", "json", "vision", "audio", "tools"])).default(["text"]),
   enabled: z.boolean().default(true)
 });
-export interface ProviderConfig extends z.infer<typeof ProviderSchema> { apiKey: string | undefined; }
+export interface ProviderConfig extends z.infer<typeof ProviderSchema> { apiKey?: string; }
 function parseProviders(raw: string | undefined): ProviderConfig[] {
   if (!raw?.trim()) return [];
-  return z.array(ProviderSchema).parse(JSON.parse(raw) as unknown).map(provider => ({ ...provider, apiKey: process.env[provider.apiKeyEnv] }));
+  return z.array(ProviderSchema).parse(JSON.parse(raw) as unknown).map(provider => {
+    const apiKey = process.env[provider.apiKeyEnv];
+    return { ...provider, ...(apiKey ? { apiKey } : {}) };
+  });
 }
 function parseOrigins(raw: string | undefined): string[] {
   return (raw ?? "http://localhost:5173").split(",").map(value => value.trim()).filter(Boolean);

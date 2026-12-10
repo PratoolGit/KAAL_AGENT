@@ -78,7 +78,19 @@ For each step that can be completed by an available tool, set toolId to its exac
   const pendingApproval = steps.some(step => step.requiresApproval && step.toolId !== null);
   const status = !executable ? "paused" : pendingApproval ? "awaiting_approval" : "queued";
   if (!executable) limitations.push("No supported tool calls were generated; this plan is guidance and requires manual completion.");
-  const plan: AgentPlan = { summary: parsed.summary, steps: steps.map(({ toolId: _id, toolInput: _input, idempotent: _idem, ...step }) => step), limitations };
+  const plan: AgentPlan = {
+    summary: parsed.summary,
+    steps: steps.map(step => ({
+      title: step.title,
+      description: step.description,
+      risk: step.risk,
+      environment: step.environment,
+      requiresApproval: step.requiresApproval,
+      ...(step.proposedAction !== undefined ? { proposedAction: step.proposedAction } : {}),
+      dependsOn: step.dependsOn
+    })),
+    limitations
+  };
 
   const taskId = await db.begin(async tx => {
     const [task] = await tx`
