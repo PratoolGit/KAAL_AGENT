@@ -7,7 +7,7 @@ type TaskStep = { id: string; step_order: number; title: string; description: st
 type Task = { id: string; objective: string; status: string; created_at?: string; plan: { summary?: string; steps?: Array<{ title: string; description: string; risk: string; environment: string; requiresApproval: boolean }> }; pause_reason?: string; steps?: TaskStep[] };
 type TaskEvent = { id: string; event_type: string; message: string; created_at: string; metadata?: Record<string, unknown> };
 type Memory = { id: string; category: string; content: string; importance: number; updatedAt: string };
-type Approval = { id: string; task_id: string; action_hash: string; title: string; description: string; proposed_action?: string; risk_level: string; expires_at: string };
+type Approval = { id: string; task_id: string; action_hash: string; title: string; description: string; proposed_action?: string; risk_level: string; expires_at: string; tool_id?: string | null; tool_input?: Record<string, unknown> | null };
 type Status = { identity: { name: string; version: string }; routingMode: string; providers: Array<{ id: string; name: string; model: string; configured: boolean; enabled: boolean }>; capabilities: Record<string, boolean | string> };
 
 const API_URL = (import.meta.env.VITE_KAAL_API_URL as string | undefined) ?? "http://localhost:3001";
@@ -67,6 +67,16 @@ function App() {
     window.addEventListener("kaal:navigate", navigate);
     return () => window.removeEventListener("kaal:navigate", navigate);
   }, []);
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const googleResult = params.get("google");
+    if (!googleResult) return;
+    setPage("integrations");
+    notify(googleResult === "connected" ? "Google Workspace connected securely." : "Google connection was not completed.");
+    params.delete("google");
+    const query = params.toString();
+    window.history.replaceState({}, "", `${window.location.pathname}${query ? `?${query}` : ""}${window.location.hash}`);
+  }, [notify]);
 
   function saveToken(value: string) {
     const clean = value.trim();
@@ -272,10 +282,10 @@ function ApprovalsPage({ api, connected, notify }: { api: ReturnType<typeof useK
   const refresh = useCallback(async () => { if (!connected) return; try { setItems(await api<Approval[]>("/approvals")); } catch (error) { notify(error instanceof Error ? error.message : "Unable to load approvals"); } }, [api, connected, notify]);
   useEffect(() => { void refresh(); }, [refresh]);
   const decide = async (item: Approval, decision: "approved" | "rejected") => {
-    try { await api(`/approvals/${item.id}/decision`, { method: "POST", body: JSON.stringify({ decision, actionHash: item.action_hash }) }); notify(decision === "approved" ? "Approval recorded. Execution has not started." : "Action rejected."); await refresh(); }
+    try { await api(`/approvals/${item.id}/decision`, { method: "POST", body: JSON.stringify({ decision, actionHash: item.action_hash }) }); notify(decision === "approved" ? "Exact action approved. The KAAL worker can now dispatch it after connector checks." : "Action rejected."); await refresh(); }
     catch (error) { notify(error instanceof Error ? error.message : "Could not record decision"); }
   };
-  return <div className="page-content"><PageHeading eyebrow="CONTROL & CONSENT" title="Your call." subtitle="Review the exact actions KAAL proposes before they're allowed to proceed." /><div className="notice-card"><span>◇</span><p>Approvals are bound to the exact proposed action. A changed action invalidates its previous approval. Approving an action in this alpha records your decision; it does not execute it.</p></div><div className="approval-list">{items.length ? items.map((item) => <div className="approval-card" key={item.id}><div className="approval-top"><span className="risk-label">{item.risk_level} RISK</span><span className="approval-expiry">Expires {new Date(item.expires_at).toLocaleString()}</span></div><h3>{item.title}</h3><p>{item.description}</p>{item.proposed_action ? <pre>{item.proposed_action}</pre> : null}<div className="approval-actions"><button className="danger-outline" onClick={() => void decide(item, "rejected")}>Reject</button><button className="primary-button" onClick={() => void decide(item, "approved")}>Approve exact action ↗</button></div></div>) : <div className="empty-card"><span>◇</span><strong>Nothing waiting on you</strong><p>When an action needs your consent, it will show up here.</p></div>}</div></div>;
+  return <div className="page-content"><PageHeading eyebrow="CONTROL & CONSENT" title="Your call." subtitle="Review the exact connector action and its inputs before KAAL is allowed to proceed." /><div className="notice-card"><span>◇</span><p>Approvals are bound to the exact proposed action and input. A changed proposal invalidates its approval. Approving allows the worker to attempt the registered action; the final result appears in the task history.</p></div><div className="approval-list">{items.length ? items.map((item) => <div className="approval-card" key={item.id}><div className="approval-top"><span className="risk-label">{item.risk_level} RISK</span><span className="approval-expiry">Expires {new Date(item.expires_at).toLocaleString()}</span></div><h3>{item.title}</h3><p>{item.description}</p>{item.proposed_action ? <pre>{item.proposed_action}</pre> : null}{item.tool_id ? <><div className="eyebrow">REGISTERED TOOL · {item.tool_id}</div><pre>{JSON.stringify(item.tool_input ?? {}, null, 2)}</pre></> : null}<div className="approval-actions"><button className="danger-outline" onClick={() => void decide(item, "rejected")}>Reject</button><button className="primary-button" onClick={() => void decide(item, "approved")}>Approve exact action ↗</button></div></div>) : <div className="empty-card"><span>◇</span><strong>Nothing waiting on you</strong><p>When a tool action needs your consent, it will show up here.</p></div>}</div></div>;
 }
 
 function MemoryPage({ api, connected, notify }: { api: ReturnType<typeof useKaalApi>; connected: boolean; notify: (v: string) => void }) {
@@ -295,11 +305,53 @@ function IntegrationsPage({ api, connected, notify }: { api: ReturnType<typeof u
   const [waId, setWaId] = useState("");
   const [label, setLabel] = useState("");
   const [contacts, setContacts] = useState<Array<{ id: string; wa_id: string; label?: string }>>([]);
-  const refresh = useCallback(async () => { if (!connected) return; try { const [integrations, registered] = await Promise.all([api<typeof items>("/integrations"), api<typeof contacts>("/integrations/whatsapp/contacts")]); setItems(integrations); setContacts(registered); } catch (error) { notify(error instanceof Error ? error.message : "Unable to load integrations"); } }, [api, connected, notify]);
+  const [google, setGoogle] = useState<{ configured: boolean; connected: boolean; status: string; email: string | null; scopes: string[] } | null>(null);
+  const [googleBusy, setGoogleBusy] = useState(false);
+  const refresh = useCallback(async () => {
+    if (!connected) return;
+    try {
+      const [integrations, registered, googleStatus] = await Promise.all([
+        api<typeof items>("/integrations"),
+        api<typeof contacts>("/integrations/whatsapp/contacts"),
+        api<typeof google>("/google/status")
+      ]);
+      setItems(integrations); setContacts(registered); setGoogle(googleStatus);
+    } catch (error) { notify(error instanceof Error ? error.message : "Unable to load integrations"); }
+  }, [api, connected, notify]);
   useEffect(() => { void refresh(); }, [refresh]);
   const addContact = async (event: FormEvent) => { event.preventDefault(); try { await api("/integrations/whatsapp/contacts", { method: "POST", body: JSON.stringify({ waId, label }) }); setWaId(""); setLabel(""); notify("WhatsApp contact connected."); await refresh(); } catch (error) { notify(error instanceof Error ? error.message : "Unable to connect contact"); } };
   const removeContact = async (id: string) => { try { await api(`/integrations/whatsapp/contacts/${id}`, { method: "DELETE" }); await refresh(); } catch (error) { notify(error instanceof Error ? error.message : "Unable to remove contact"); } };
-  return <div className="page-content"><PageHeading eyebrow="INTEGRATION HUB" title="Bring your world together." subtitle="Connect services through official APIs. Each connection is scoped, visible, and revocable." /><div className="integration-grid">{items.map((item) => <div className="integration-card" key={item.id}><div className="integration-icon">{item.id.includes("whatsapp") ? "◉" : "✧"}</div><div className="integration-info"><div className="integration-name">{item.name}</div><small>{item.note ?? item.model ?? (item.type === "ai_provider" ? "AI model provider" : "Service integration")}</small></div><span className={`integration-status ${item.configured ? "ready" : "pending"}`}>{item.configured ? "READY" : "SETUP"}</span></div>)}</div><div className="whatsapp-setup"><div><div className="eyebrow">WHATSAPP BUSINESS</div><h2>Choose who KAAL can reply to.</h2><p>Register an opted-in phone number. Inbound text messages delivered by Meta's official Cloud API are queued for the KAAL worker.</p></div><form onSubmit={addContact}><input value={waId} onChange={(e) => setWaId(e.target.value)} placeholder="Phone number with country code" /><input value={label} onChange={(e) => setLabel(e.target.value)} placeholder="Label (optional)" /><button className="primary-button" type="submit" disabled={!connected || !waId.trim()}>Add contact</button></form><div className="contact-list">{contacts.map((contact) => <div className="contact-row" key={contact.id}><span>◉</span><strong>{contact.label || contact.wa_id}</strong><small>{contact.wa_id}</small><button onClick={() => void removeContact(contact.id)}>Disconnect</button></div>)}</div></div></div>;
+  const connectGoogle = async () => {
+    setGoogleBusy(true);
+    try {
+      const result = await api<{ authorizationUrl: string }>("/google/connect", { method: "POST" });
+      window.location.assign(result.authorizationUrl);
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "Unable to start Google authorization");
+      setGoogleBusy(false);
+    }
+  };
+  const disconnectGoogle = async () => {
+    if (!window.confirm("Disconnect Google Workspace and remove KAAL's stored Google tokens?")) return;
+    setGoogleBusy(true);
+    try {
+      await api("/google/connection", { method: "DELETE" });
+      notify("Google connection removed from KAAL.");
+      await refresh();
+    } catch (error) { notify(error instanceof Error ? error.message : "Unable to disconnect Google"); }
+    finally { setGoogleBusy(false); }
+  };
+  const googleReady = Boolean(google?.configured);
+  const googleConnected = Boolean(google?.connected);
+  return <div className="page-content">
+    <PageHeading eyebrow="INTEGRATION HUB" title="Bring your world together." subtitle="Connect services through official APIs. Each connection is scoped, visible, and revocable." />
+    <div className="integration-grid">{items.map((item) => <div className="integration-card" key={item.id}><div className="integration-icon">{item.id.includes("whatsapp") ? "◉" : item.id.includes("google") ? "G" : "✧"}</div><div className="integration-info"><div className="integration-name">{item.name}</div><small>{item.note ?? item.model ?? (item.type === "ai_provider" ? "AI model provider" : "Service integration")}</small></div><span className={`integration-status ${item.id === "google_workspace" ? (googleConnected ? "ready" : "pending") : (item.configured ? "ready" : "pending")}`}>{item.id === "google_workspace" ? (googleConnected ? "CONNECTED" : "CONNECT") : (item.configured ? "READY" : "SETUP")}</span></div>)}</div>
+    <div className="whatsapp-setup google-setup"><div><div className="eyebrow">GOOGLE WORKSPACE</div><h2>{googleConnected ? "Google is connected." : "Connect Gmail and Calendar."}</h2><p>{googleConnected ? `KAAL is authorized as ${google?.email}. Gmail and Calendar tools use this account and never expose OAuth tokens to the browser.` : "Authorize KAAL with your Google account. You can search mail and calendar events; drafting, sending email, and creating events require a separate KAAL approval."}</p></div>
+      {googleConnected ? <div className="google-connected"><span className="status-led online" /> <strong>{google?.email}</strong><button className="danger-outline" onClick={() => void disconnectGoogle()} disabled={googleBusy}>Disconnect Google</button></div> : <button className="primary-button google-connect-button" onClick={() => void connectGoogle()} disabled={!connected || !googleReady || googleBusy}>{googleBusy ? "Opening Google…" : googleReady ? "Connect Google account ↗" : "Configure Google OAuth on server"}</button>}
+      <small className="muted">Requested access: Gmail search and draft/send; Calendar event read/write on your primary calendar. Write actions require approval. OAuth credentials are encrypted at rest on the KAAL server.</small>
+    </div>
+    <div className="whatsapp-setup"><div><div className="eyebrow">WHATSAPP BUSINESS</div><h2>Choose who KAAL can reply to.</h2><p>Register an opted-in phone number. Inbound text messages delivered by Meta's official Cloud API are queued for the KAAL worker.</p></div><form onSubmit={addContact}><input value={waId} onChange={(e) => setWaId(e.target.value)} placeholder="Phone number with country code" /><input value={label} onChange={(e) => setLabel(e.target.value)} placeholder="Label (optional)" /><button className="primary-button" type="submit" disabled={!connected || !waId.trim()}>Add contact</button></form><div className="contact-list">{contacts.map((contact) => <div className="contact-row" key={contact.id}><span>◉</span><strong>{contact.label || contact.wa_id}</strong><small>{contact.wa_id}</small><button onClick={() => void removeContact(contact.id)}>Disconnect</button></div>)}</div></div>
+  </div>;
 }
 
 function DevicesPage({ api, connected, notify }: { api: ReturnType<typeof useKaalApi>; connected: boolean; notify: (v: string) => void }) {

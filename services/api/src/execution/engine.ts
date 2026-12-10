@@ -1,8 +1,9 @@
 import type { Database } from "../db.js";
+import type { AppConfig } from "../config.js";
 import { getTool } from "../tools/registry.js";
 import { evaluateCapability } from "@kaal/tool-engine";
 
-const WORKSPACE_GRANTS = ["memory.search", "memory.create", "task.read"];
+const WORKSPACE_GRANTS = ["memory.search", "memory.create", "task.read", "gmail.read", "gmail.draft", "gmail.send", "calendar.read", "calendar.events.create"];
 const POLICY_MODE = "high_autonomy" as const;
 const LEASE_SECONDS = 90;
 
@@ -157,7 +158,7 @@ export async function expirePendingApprovals(db: Database): Promise<number> {
   return expired.length;
 }
 
-export async function runNextTaskStep(db: Database, workerId: string): Promise<boolean> {
+export async function runNextTaskStep(db: Database, workerId: string, config: AppConfig): Promise<boolean> {
   const claimed = await claimStep(db, workerId);
   if (!claimed) {
     const pendingControl = await db`
@@ -218,17 +219,18 @@ export async function runNextTaskStep(db: Database, workerId: string): Promise<b
     policyMode: POLICY_MODE,
     requiresExplicitApproval: tool.requiresApproval
   });
-  if (!policy.allowed) {
+  if (!policy.allowed || (policy.approvalRequired && !claimed.requires_approval)) {
     await db`UPDATE task_steps SET status = 'blocked', error_code = 'policy_denied', lease_owner = NULL, lease_expires_at = NULL, finished_at = now() WHERE id = ${claimed.id}::uuid`;
+    const reason = !policy.allowed ? policy.reason : "The tool requires owner approval but the persisted step is not marked approval-gated.";
     await db`INSERT INTO task_step_events (workspace_id, task_id, step_id, event_type, message, metadata)
-      VALUES (${claimed.workspace_id}::uuid, ${claimed.task_id}::uuid, ${claimed.id}::uuid, 'step.blocked', ${policy.reason}, ${db.json({ capability: tool.capability })})`;
+      VALUES (${claimed.workspace_id}::uuid, ${claimed.task_id}::uuid, ${claimed.id}::uuid, 'step.blocked', ${reason}, ${db.json({ capability: tool.capability })})`;
     await settleTask(db, claimed.task_id);
     return true;
   }
 
   try {
     const input = tool.inputSchema.parse(claimed.tool_input ?? {}) as Record<string, unknown>;
-    const output = await tool.execute({ db, workspaceId: claimed.workspace_id, userId: claimed.user_id }, input);
+    const output = await tool.execute({ db, config, workspaceId: claimed.workspace_id, userId: claimed.user_id }, input);
     await db.begin(async tx => {
       await tx`UPDATE task_steps SET status = 'completed', output = ${tx.json(safeJson(output))}, checkpoint = ${tx.json({ completed: true, toolId: tool.id, completedAt: new Date().toISOString() })}, lease_owner = NULL, lease_expires_at = NULL, finished_at = now(), error_code = NULL WHERE id = ${claimed.id}::uuid AND lease_owner = ${workerId}`;
       await tx`INSERT INTO task_step_events (workspace_id, task_id, step_id, event_type, message, metadata)

@@ -17,7 +17,7 @@ export interface CapabilityDecision {
 
 const READ_ONLY_CAPABILITIES = new Set([
   "memory.search", "calendar.read", "email.read", "file.list", "file.read",
-  "browser.navigate", "browser.extract", "device.status"
+  "browser.navigate", "browser.extract", "device.status", "gmail.read", "calendar.read"
 ]);
 
 /** Backend policy is authoritative; model-generated tool requests never grant themselves access. */

@@ -13,6 +13,7 @@ import { createTaskPlan } from "./agent/planner.js";
 import { createMemory, listMemories, searchMemories } from "./memory/service.js";
 import { extractInboundTextEvents, verifyMetaSignature } from "./whatsapp/signature.js";
 import { cancelTask, getTaskEvents, pauseTask, resumeTask, retryTask } from "./execution/engine.js";
+import { createGoogleAuthorizationUrl, completeGoogleOAuth, discardGoogleOAuthState, disconnectGoogle, getGoogleConnectionStatus, googleCallbackRedirect } from "./integrations/google/service.js";
 
 const ChatInput = z.object({ message: z.string().trim().min(1).max(12000), conversationId: z.string().uuid().optional(), providerId: z.string().max(80).optional() });
 const PlanInput = z.object({ objective: z.string().trim().min(5).max(6000), providerId: z.string().max(80).optional() });
@@ -78,6 +79,23 @@ export function buildServer({ config, db }: AppDependencies): FastifyInstance {
   app.get("/health/ready", async (_request, reply) => {
     try { await checkDatabase(db); return { success: true, status: "ready", dependencies: { database: "ready" } }; }
     catch { return reply.code(503).send(errorResponse("not_ready", "The database is not ready.")); }
+  });
+
+  app.get("/oauth/google/callback", async (request, reply) => {
+    const query = request.query as { code?: string; state?: string; error?: string };
+    try {
+      if (query.error) {
+        if (query.state) await discardGoogleOAuthState(db, query.state);
+        return reply.redirect(googleCallbackRedirect(config, "error"), 302);
+      }
+      if (!query.code || !query.state) return reply.redirect(googleCallbackRedirect(config, "error"), 302);
+      await completeGoogleOAuth(db, config, query.state, query.code);
+      return reply.redirect(googleCallbackRedirect(config, "connected"), 302);
+    } catch {
+      // Do not log authorization codes, tokens, callback query strings, or provider payloads.
+      request.log.warn("Google OAuth callback did not complete.");
+      return reply.redirect(googleCallbackRedirect(config, "error"), 302);
+    }
   });
 
   app.get("/webhooks/whatsapp", async (request, reply) => {
@@ -306,7 +324,7 @@ export function buildServer({ config, db }: AppDependencies): FastifyInstance {
     api.get("/approvals", async (request) => {
       const principal = requirePrincipal(request);
       const rows = await db`
-        SELECT a.id, a.task_id, a.step_id, a.action_hash, a.decision, a.requested_at, a.expires_at, s.title, s.description, s.proposed_action, s.risk_level
+        SELECT a.id, a.task_id, a.step_id, a.action_hash, a.decision, a.requested_at, a.expires_at, s.title, s.description, s.proposed_action, s.risk_level, s.tool_id, s.tool_input
         FROM approvals a JOIN task_steps s ON s.id = a.step_id
         WHERE a.workspace_id = ${principal.workspaceId}::uuid AND a.decision = 'pending' AND a.expires_at > now()
         ORDER BY a.requested_at DESC LIMIT 100
@@ -344,7 +362,7 @@ export function buildServer({ config, db }: AppDependencies): FastifyInstance {
       });
       if (updated === "stale") return reply.code(409).send(errorResponse("approval_action_changed", "The proposed action changed. This approval is no longer valid."));
       if (!updated) return reply.code(404).send(errorResponse("approval_not_pending", "Approval was not found, has expired, or was already decided."));
-      return { success: true, data: { decision: parsed.data.decision, executionStarted: false, note: "The decision is recorded. This release does not execute external actions yet." } };
+      return { success: true, data: { decision: parsed.data.decision, executionQueued: parsed.data.decision === "approved", note: parsed.data.decision === "approved" ? "The exact action is approved and its task is queued for the KAAL worker, subject to connector and capability checks." : "The proposed action was rejected." } };
     });
 
     api.get("/memory", async (request) => {
@@ -372,13 +390,39 @@ export function buildServer({ config, db }: AppDependencies): FastifyInstance {
       return { success: true, data: { deleted: true } };
     });
 
-    api.get("/integrations", async () => ({
-      success: true,
-      data: [
-        { id: "whatsapp_business", name: "WhatsApp Business", type: "official", configured: Boolean(config.whatsapp.accessToken && config.whatsapp.phoneNumberId && config.whatsapp.appSecret), status: config.whatsapp.accessToken && config.whatsapp.phoneNumberId ? "configured" : "needs_configuration", note: "Meta Cloud API only; inbound webhook events are queued for the worker." },
-        ...config.providers.map((provider) => ({ id: `model:${provider.id}`, name: provider.name, type: "ai_provider", configured: Boolean(provider.apiKey), status: provider.apiKey ? "connected" : "needs_api_key", model: provider.model }))
-      ]
-    }));
+    api.get("/integrations", async (request) => {
+      const principal = requirePrincipal(request);
+      const google = await getGoogleConnectionStatus(db, config, principal.workspaceId, principal.userId);
+      return {
+        success: true,
+        data: [
+          { id: "google_workspace", name: "Google Workspace", type: "oauth", configured: google.configured, status: google.status, note: google.email ? `Connected as ${google.email}` : "Gmail and Calendar connector" },
+          { id: "whatsapp_business", name: "WhatsApp Business", type: "official", configured: Boolean(config.whatsapp.accessToken && config.whatsapp.phoneNumberId && config.whatsapp.appSecret), status: config.whatsapp.accessToken && config.whatsapp.phoneNumberId ? "configured" : "needs_configuration", note: "Meta Cloud API only; inbound webhook events are queued for the worker." },
+          ...config.providers.map((provider) => ({ id: `model:${provider.id}`, name: provider.name, type: "ai_provider", configured: Boolean(provider.apiKey), status: provider.apiKey ? "connected" : "needs_api_key", model: provider.model }))
+        ]
+      };
+    });
+
+    api.get("/google/status", async (request) => {
+      const principal = requirePrincipal(request);
+      return { success: true, data: await getGoogleConnectionStatus(db, config, principal.workspaceId, principal.userId) };
+    });
+
+    api.post("/google/connect", async (request, reply) => {
+      const principal = requirePrincipal(request);
+      try {
+        const authorizationUrl = await createGoogleAuthorizationUrl(db, config, principal);
+        return { success: true, data: { authorizationUrl } };
+      } catch {
+        return reply.code(503).send(errorResponse("google_oauth_not_configured", "Google OAuth is not configured on the KAAL server. Check the Google client credentials and encryption key."));
+      }
+    });
+
+    api.delete("/google/connection", async (request) => {
+      const principal = requirePrincipal(request);
+      const disconnected = await disconnectGoogle(db, config, principal.workspaceId, principal.userId);
+      return { success: true, data: { disconnected } };
+    });
 
     api.post("/integrations/whatsapp/contacts", async (request, reply) => {
       const parsed = WhatsAppContactInput.safeParse(request.body);

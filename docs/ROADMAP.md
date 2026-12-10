@@ -13,9 +13,11 @@
 - [x] Single-owner development authentication bootstrap.
 - [x] Workspace-scoped PostgreSQL records.
 - [x] Conversation and message persistence.
-- [ ] Google OAuth / OIDC and secure session lifecycle.
+- [x] Google OAuth 2.0 service authorization with PKCE, short-lived state, offline refresh and verified Google account identity.
+- [ ] Google OAuth/OIDC as KAAL's own login, secure session lifecycle and multi-user identity.
 - [ ] Multi-user workspace membership/role APIs.
-- [ ] Managed secret encryption, object storage, and data export/deletion.
+- [x] Environment-managed AES-256-GCM encryption for Google OAuth access/refresh tokens.
+- [ ] Managed KMS/HSM key lifecycle, object storage, and data export/deletion.
 
 ## M3 — Agent core (foundation slice)
 
@@ -27,7 +29,8 @@
 - [x] Durable task worker with leases, checkpoints, outputs, and event history.
 - [x] Pause/resume/cancel controls and idempotency-bounded retries/recovery.
 - [x] Exact-action approvals gate protected built-in memory writes.
-- [ ] General execution sandbox and external connector dispatch.
+- [x] Fixed Gmail and Google Calendar connector dispatch through the allowlisted tool registry.
+- [ ] General execution sandbox and external connector SDK.
 - [ ] Broad post-action verification and WebSocket event replay.
 - [ ] WebSocket event log and real-time task progress.
 
@@ -52,8 +55,10 @@
 
 - [x] Official WhatsApp Business webhook intake and reply worker foundation.
 - [ ] WhatsApp templates/status events, production onboarding, compliance review.
-- [ ] Gmail, Google Calendar, Drive, Telegram, and custom REST connectors.
-- [ ] OAuth scope consent, refresh, revocation, health tests, and connector contracts.
+- [x] Google Workspace OAuth connection with encrypted credentials and token refresh.
+- [x] Gmail search, approval-gated draft creation and approval-gated sending.
+- [x] Google Calendar event listing and approval-gated event creation.
+- [ ] Drive, Telegram, custom REST connectors, incremental scope grants and connector health tests.
 
 ## M7 — Durable autonomy
 

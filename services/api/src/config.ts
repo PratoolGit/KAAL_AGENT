@@ -18,6 +18,11 @@ function parseProviders(raw: string | undefined): ProviderConfig[] {
 function parseOrigins(raw: string | undefined): string[] {
   return (raw ?? "http://localhost:5173").split(",").map(value => value.trim()).filter(Boolean);
 }
+function parseWebAppUrl(raw: string | undefined): string {
+  const url = new URL(raw ?? "http://localhost:5173");
+  if (!["http:", "https:"].includes(url.protocol)) throw new Error("KAAL_WEB_APP_URL must use HTTP or HTTPS.");
+  return url.toString().replace(/\/$/, "");
+}
 export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
   const nodeEnv = env.NODE_ENV ?? "development";
   const apiToken = env.KAAL_API_TOKEN ?? "";
@@ -31,6 +36,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
     defaultProvider: env.KAAL_DEFAULT_PROVIDER ?? "", providers: parseProviders(env.KAAL_PROVIDERS_JSON),
     maxModelTokens: Number.parseInt(env.KAAL_MAX_MODEL_TOKENS ?? "2048", 10),
     modelTimeoutMs: Number.parseInt(env.KAAL_MODEL_TIMEOUT_MS ?? "45000", 10),
+    google: {
+      clientId: env.KAAL_GOOGLE_CLIENT_ID ?? "",
+      clientSecret: env.KAAL_GOOGLE_CLIENT_SECRET ?? "",
+      redirectUri: env.KAAL_GOOGLE_REDIRECT_URI ?? "http://localhost:3001/oauth/google/callback",
+      encryptionKey: env.KAAL_ENCRYPTION_KEY ?? "",
+      webAppUrl: parseWebAppUrl(env.KAAL_WEB_APP_URL)
+    },
     whatsapp: {
       verifyToken: env.KAAL_WHATSAPP_VERIFY_TOKEN ?? "", appSecret: env.KAAL_WHATSAPP_APP_SECRET ?? "",
       accessToken: env.KAAL_WHATSAPP_ACCESS_TOKEN ?? "", phoneNumberId: env.KAAL_WHATSAPP_PHONE_NUMBER_ID ?? "",

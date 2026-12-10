@@ -10,6 +10,14 @@ describe("tool permission engine", () => {
     expect(decision.allowed).toBe(true);
     expect(decision.approvalRequired).toBe(true);
   });
+  it("allows Gmail and Calendar reads in read-only mode", () => {
+    for (const capability of ["gmail.read", "calendar.read"]) {
+      expect(evaluateCapability({ capability, environment: "cloud", risk: "low", grantedCapabilities: [capability], policyMode: "read_only" }).allowed).toBe(true);
+    }
+  });
+  it("still blocks Gmail writes in read-only mode", () => {
+    expect(evaluateCapability({ capability: "gmail.send", environment: "cloud", risk: "high", grantedCapabilities: ["gmail.send"], policyMode: "read_only" }).allowed).toBe(false);
+  });
   it("blocks shell capabilities on the initial local companion boundary", () => {
     const decision = evaluateCapability({ capability: "shell.run", environment: "windows_local", risk: "high", grantedCapabilities: ["shell.run"], policyMode: "high_autonomy" });
     expect(decision.allowed).toBe(false);

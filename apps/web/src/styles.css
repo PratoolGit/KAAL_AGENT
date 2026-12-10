@@ -11,3 +11,9 @@
 .timeline-item p{font-size:9px;line-height:1.6;color:#a2aabc;margin:4px 0}
 .timeline-item small{font:8px 'DM Mono',monospace;color:#758095}
 .step-error{color:#df9ea5!important}
+
+.google-setup{margin-bottom:18px}
+.google-connected{display:flex;align-items:center;gap:11px;flex-wrap:wrap;border:1px solid rgba(142,200,168,.18);background:rgba(142,200,168,.045);border-radius:9px;padding:12px}
+.google-connected strong{font-size:11px;color:#dbe9e0;flex:1;min-width:180px}
+.google-connect-button{margin:12px 0}
+.google-setup>small{display:block;margin-top:12px;max-width:760px;line-height:1.6}

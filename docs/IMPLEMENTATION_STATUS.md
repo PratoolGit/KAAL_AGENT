@@ -1,6 +1,6 @@
 # KAAL Implementation Status
 
-**Repository state:** initial foundation + Agent Execution Engine milestone
+**Repository state:** foundation + Agent Execution Engine + Google Workspace connector milestone
 **Release target:** KAAL Alpha
 **Status legend:** `IMPLEMENTED` means code exists; `VERIFIED` requires automated or documented test evidence; `PLANNED` means not yet implemented.
 
@@ -25,14 +25,18 @@
 | Approval records | IMPLEMENTED | Exact action hash, expiry, decision endpoint, audit metadata |
 | WhatsApp Business | IMPLEMENTED | Meta webhook verification/signature, deduplicated durable inbox, official API reply worker |
 | Device pairing | IMPLEMENTED | Five-minute one-time code, stored hashes, bound capabilities, heartbeat and revocation |
+| Google OAuth connection | IMPLEMENTED | Server-side auth-code flow, PKCE S256, single-use state, offline refresh, verified Google identity |
+| Google credential storage | IMPLEMENTED | AES-256-GCM with workspace/account/token-purpose associated data and server-only master key |
+| Gmail connector | IMPLEMENTED | Search/snippet retrieval, approval-gated draft creation and sending via fixed Gmail API endpoints |
+| Calendar connector | IMPLEMENTED | Primary calendar event listing and approval-gated timed event creation |
 | Web UI | IMPLEMENTED | React pages for chat, tasks, approvals, memory, integrations, devices, settings |
 | Permission policy package | IMPLEMENTED | Grant checks, read-only checks, high-risk approval requirement, shell denial |
 
 ## Not implemented yet
 
-- Google OAuth/OIDC, secure refreshable sessions, multi-user/workspace APIs.
+- Google OAuth/OIDC as the KAAL app login, secure refreshable sessions, multi-user/workspace APIs. The Google Workspace OAuth connection is a separate integration, not application login.
 - General external connector dispatch and broad outcome-verification framework.
-- Gmail, Calendar, Drive, Telegram, and generic integration execution.
+- Drive, Telegram, and generic connector SDK execution. Gmail and Calendar have initial fixed API adapters.
 - Isolated cloud browser worker.
 - Windows local action runtime; pairing is protocol groundwork only.
 - Android application.

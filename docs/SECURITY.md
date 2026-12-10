@@ -16,6 +16,16 @@ The initial alpha uses a single-owner bearer token (`KAAL_API_TOKEN`) as a devel
 
 Do not expose the API publicly without TLS, rate-limit tuning, secure session authentication, origin restriction, and operational monitoring. Do not reuse an AI provider API key as the KAAL API token.
 
+## Google Workspace OAuth and stored credentials
+
+The Google Workspace integration is distinct from KAAL application login. The KAAL control panel still uses the single-owner KAAL_API_TOKEN bootstrap. Google OAuth is used only to connect the owner's Gmail and Calendar account.
+
+The authorization flow uses a random one-time state value stored as a SHA-256 hash, a ten-minute expiry, PKCE S256, exact redirect URI matching, offline access, and OpenID Connect email verification. The browser receives only the Google authorization URL and a final success/failure redirect; access/refresh tokens are never returned to the frontend. State is consumed once before exchanging the code.
+
+Google access and refresh tokens are encrypted with AES-256-GCM before PostgreSQL storage. AAD binds each token to the workspace, provider account ID, and token purpose, so ciphertext cannot be moved between accounts or token fields. KAAL_ENCRYPTION_KEY must be a dedicated 32-byte base64 key held only by the API service. It is environment-managed in this alpha, not KMS-managed; production must use managed key storage/rotation and backup procedures. Disconnect attempts Google's token-revocation endpoint and clears local ciphertext even if remote revocation is unavailable.
+
+Requested scopes are Gmail read/compose and Calendar events read/create on calendars the user owns. Gmail compose can send mail, so Gmail sending is exposed only as a high-risk approval-gated tool. Draft creation and Calendar event creation are also approval-gated. Google API credentials are never added to model prompts, memory, audit metadata, or browser state.
+
 ## Provider secrets
 
 Provider descriptors refer to environment variable names. The API reads the actual API key server-side. Public provider status includes only whether a provider is configured. Never put provider keys in `VITE_*` variables or commit `.env` files.
@@ -44,11 +54,11 @@ Fastify redacts authorization and cookie headers. Audit rows capture metadata an
 
 ## Current limitations / required hardening
 
-- Replace the single-owner bootstrap token with Google OAuth/OIDC, secure sessions, and multi-user memberships.
-- Add managed KMS-backed credential encryption and per-integration OAuth token lifecycle.
+- Replace the single-owner bootstrap token with Google OAuth/OIDC application login, secure sessions, and multi-user memberships. The current Google Workspace OAuth flow is a connector, not app login.
+- Replace the alpha environment-managed Google token encryption key with KMS/HSM-backed credential encryption, managed rotation, and per-integration secret lifecycle.
 - Add explicit CSRF protections for cookie-based sessions when introduced.
 - Add security headers/CSP for production deployment and a reviewed CORS policy.
 - Add webhook rate limits and replay/event freshness controls.
-- Add idempotency and reconciliation for each side-effecting connector action.
+- Add provider idempotency/reconciliation for Gmail send, drafts, and Calendar writes; ambiguous external outcomes remain manual-review-only.
 - Add isolated browser workers and a signed, sandboxed local companion runtime.
 - Add dependency scanning, secret scanning, penetration testing, and tenant-isolation tests before beta.

@@ -8,7 +8,7 @@ KAAL is a hybrid personal-assistant platform. The cloud control plane owns ident
 
 ```text
 apps/web/                 React + Vite control panel
-services/api/             Fastify HTTP API, AI routing, memory, planning, WhatsApp intake
+services/api/             Fastify HTTP API, AI routing, memory, planning, Google + WhatsApp connectors
 services/api/migrations/  PostgreSQL schema
 packages/contracts/       Shared task, memory, risk, and provider contracts
 packages/tool-engine/     Backend capability and approval policy
@@ -24,8 +24,9 @@ services/api/src/worker.ts   Durable task-step and WhatsApp inbox worker
 4. The model router selects a configured compatible provider, performs a completion, and falls back to another configured provider on failure.
 5. Messages and provider-usage metadata are persisted in PostgreSQL.
 6. The task planner asks a model for a structured plan, validates its output, applies backend risk classification, persists the task and steps, and creates approval records for high-risk steps.
-7. Approval decisions are bound to the current action hash and written to the audit event table.
-8. A background worker claims eligible tool steps with PostgreSQL row locks and leases, revalidates capability grants, executes the registered tool, persists output/checkpoints, and appends an event.
+7. Google OAuth uses a short-lived one-time state, PKCE S256 verifier, offline access, verified account identity, and exact redirect URI; tokens remain server-side.
+8. Approval decisions are bound to the current action hash and written to the audit event table.
+9. A background worker claims eligible tool steps with PostgreSQL row locks and leases, revalidates capability grants and exact approval, executes the registered tool, persists output/checkpoints, and appends an event.
 
 ## Model router
 
@@ -43,7 +44,13 @@ PostgreSQL stores structured memories with workspace and user ownership, categor
 
 The planner persists a task and one or more ordered steps. Server-side risk rules are applied in addition to model-supplied risk. High-risk actions create pending approvals. Approval decisions must include the exact action hash returned by the server. If the stored proposal hash no longer matches the current step hash, the decision is rejected.
 
-This release now executes a deliberately small allowlist of built-in tools: `memory.search`, `task.list`, and `memory.save`. The first two are read-only/idempotent; persistent memory writes require an exact-action approval. Planner output is checked against Zod input schemas and unknown tool IDs are rejected. The worker persists leases, step attempts, checkpoints, outputs, and event history. It supports pause/resume/cancel/retry controls, approval expiry, and recovery that only replays idempotent tools. Arbitrary connector dispatch, browser automation, Windows actions, external side effects, and broad outcome verification remain future milestones.
+This release executes a deliberately small allowlist of built-in tools: `memory.search`, `task.list`, `memory.save`, `gmail.search`, `gmail.create_draft`, `gmail.send`, `calendar.list_events`, and `calendar.create_event`. Read/search tools are read-only and idempotent; all writes require exact-action approval. Planner output is checked against Zod input schemas and unknown or unconnected tool IDs are rejected. The worker persists leases, step attempts, checkpoints, outputs, and event history. It supports pause/resume/cancel/retry controls, approval expiry, and recovery that only replays idempotent tools. Gmail and Calendar calls are fixed endpoint adapters, not generic URL execution. Browser automation, Windows actions, and broad outcome verification remain future milestones.
+
+## Google Workspace integration
+
+Google Workspace is linked through server-side OAuth 2.0 authorization-code flow with PKCE S256, a random ten-minute state stored as a hash, offline access, consent, and OpenID Connect userinfo verification. The callback is public but state-bound and single-use. Google access and refresh tokens are encrypted at rest with AES-256-GCM; associated data binds each ciphertext to its workspace, Google account, and token purpose. A separate `KAAL_ENCRYPTION_KEY` is required and must be managed as a server secret. Access tokens refresh server-side and refresh-token rotation is stored. Disconnect attempts Google revocation and clears local ciphertext even if the remote revoke endpoint is unavailable.
+
+The connector layer exposes fixed Gmail and Calendar REST operations. Gmail search returns message headers/snippets; draft creation and send are separate approval-gated tools. Calendar event listing is read-only; event creation is approval-gated, uses the primary calendar, and does not add guests. No generic user-supplied URL is forwarded to Google.
 
 ## Durable task execution
 

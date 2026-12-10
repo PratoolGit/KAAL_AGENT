@@ -104,7 +104,7 @@ try {
   console.info(`KAAL worker ${workerId} started; task execution and WhatsApp inbox processing are active.`);
   while (!stopped) {
     await expirePendingApprovals(db);
-    const didTaskWork = await runNextTaskStep(db, workerId);
+    const didTaskWork = await runNextTaskStep(db, workerId, config);
     const item = await claimInboxItem(db);
     if (item) await processInboxItem(item as Record<string, unknown>);
     else if (!didTaskWork) await new Promise((resolve) => setTimeout(resolve, 1200));

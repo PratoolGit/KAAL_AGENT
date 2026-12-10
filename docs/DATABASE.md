@@ -9,6 +9,8 @@
 | `workspace_memberships` | Role membership (owner/member) |
 | `conversations` | Persistent chat threads and channel identifiers |
 | `messages` | User, assistant, and tool messages |
+| `google_oauth_states` | Hashed short-lived OAuth state, PKCE verifier, owner/workspace binding and expiry |
+| `oauth_connections` | Google account identity, granted scopes, encrypted access/refresh tokens and connection lifecycle |
 | `memories` | Structured user-controlled long-term memory plus FTS vector |
 | `tasks` | Durable objectives, plan, state, and result |
 | `task_steps` | Ordered steps, dependencies, risk, environment, action hash |
@@ -30,4 +32,4 @@ Memory supports per-record expiry. Conversations, tasks, webhook events, usage, 
 
 ## Migration discipline
 
-`services/api/migrations/001_initial.sql` is the initial schema. `npm run db:migrate` applies numbered migrations once and records their version in `schema_migrations`. Future schema changes must be additive/versioned migrations; do not edit an already applied migration in a deployed environment.
+`services/api/migrations/001_initial.sql` is the initial schema. `002_execution_engine.sql` adds leases/checkpoints/events. `003_google_oauth.sql` adds short-lived Google OAuth state and encrypted token connections. `npm run db:migrate` applies numbered migrations once and records their version in `schema_migrations`. Future schema changes must be additive/versioned migrations; do not edit an already applied migration in a deployed environment.

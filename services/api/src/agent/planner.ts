@@ -27,14 +27,24 @@ export interface CreatedPlan {
 export async function createTaskPlan(db: Database, config: AppConfig, input: {
   workspaceId: string; userId: string; objective: string; providerOverride?: string;
 }): Promise<CreatedPlan> {
-  const descriptions = listToolDescriptions();
+  const [googleRows] = await db`
+    SELECT count(*)::int AS total
+    FROM oauth_connections
+    WHERE workspace_id = ${input.workspaceId}::uuid AND user_id = ${input.userId}::uuid
+      AND provider = 'google' AND status = 'active'
+  `;
+  const googleConnected = Number((googleRows as { total: number }).total) > 0;
+  const descriptions = listToolDescriptions().filter(tool =>
+    googleConnected || (!tool.id.startsWith("gmail.") && !tool.id.startsWith("calendar."))
+  );
+  const availableToolIds = new Set(descriptions.map(tool => tool.id));
   const reply = await completeChat(config.providers, [
     { role: "system", content: `${PLAN_SYSTEM_PROMPT}
 
 Available executable KAAL tools:
 ${JSON.stringify(descriptions)}
 
-For each step that can be completed by an available tool, set toolId to its exact identifier and toolInput to a JSON object matching its schema. For a manual or unsupported step, set toolId to null. Never invent tool identifiers or claim a manual step executed.` },
+For each step that can be completed by an available tool, set toolId to its exact identifier and toolInput to a JSON object matching its schema. For a manual or unsupported step, set toolId to null. Google tools are listed only when the owner has an active Google Workspace connection. Never invent tool identifiers or claim a manual step executed.` },
     { role: "user", content: `Prepare a safe plan for this objective. Do not execute it.\n\n${input.objective}` }
   ], { ...(input.providerOverride ? { providerOverride: input.providerOverride } : {}), needsJson: true, timeoutMs: config.modelTimeoutMs, maxTokens: config.maxModelTokens });
 
