@@ -136,6 +136,41 @@ export async function completeGoogleOAuth(db: Database, config: AppConfig, state
   const accessEncrypted = encryptSecret(tokens.access_token, config.google.encryptionKey, tokenAad(oauthState.workspace_id, profile.sub, "access"));
   const expiresAt = new Date(Date.now() + tokens.expires_in * 1000).toISOString();
 
+  // This alpha allows one Google account per owner workspace. Do not leave a previously
+  // connected account active when the owner chooses a different account.
+  const previousConnections = await db`
+    SELECT id, provider_account_id, refresh_token_encrypted
+    FROM oauth_connections
+    WHERE workspace_id = ${oauthState.workspace_id}::uuid
+      AND user_id = ${oauthState.user_id}::uuid
+      AND provider = 'google' AND status = 'active'
+      AND provider_account_id <> ${profile.sub}
+  `;
+  for (const previous of previousConnections) {
+    const row = previous as { id: string; provider_account_id: string; refresh_token_encrypted: string | null };
+    if (row.refresh_token_encrypted) {
+      try {
+        const oldRefresh = decryptSecret(
+          row.refresh_token_encrypted, config.google.encryptionKey,
+          tokenAad(oauthState.workspace_id, row.provider_account_id, "refresh")
+        );
+        await fetch("https://oauth2.googleapis.com/revoke", {
+          method: "POST",
+          headers: { "content-type": "application/x-www-form-urlencoded" },
+          body: new URLSearchParams({ token: oldRefresh }),
+          signal: AbortSignal.timeout(10000)
+        });
+      } catch {
+        // Revoke locally even when remote revocation is temporarily unavailable.
+      }
+    }
+    await db`
+      UPDATE oauth_connections
+      SET status = 'revoked', access_token_encrypted = '', refresh_token_encrypted = NULL, updated_at = now()
+      WHERE id = ${row.id}::uuid
+    `;
+  }
+
   await db`
     INSERT INTO oauth_connections (
       workspace_id, user_id, provider, provider_account_id, account_email, scopes,
@@ -258,34 +293,38 @@ export async function googleApiRequest<T>(
 }
 
 export async function disconnectGoogle(db: Database, config: AppConfig, workspaceId: string, userId: string): Promise<boolean> {
-  const rows = await db`
-    SELECT id, workspace_id, provider_account_id, refresh_token_encrypted
+  const connections = await db`
+    SELECT id, provider_account_id, refresh_token_encrypted
     FROM oauth_connections
     WHERE workspace_id = ${workspaceId}::uuid AND user_id = ${userId}::uuid
       AND provider = 'google' AND status <> 'revoked'
-    ORDER BY connected_at DESC LIMIT 1
+    ORDER BY connected_at DESC
   `;
-  const connection = rows[0] as { id: string; workspace_id: string; provider_account_id: string; refresh_token_encrypted: string | null } | undefined;
-  if (!connection) return false;
-  if (connection.refresh_token_encrypted) {
-    try {
-      const refresh = decryptSecret(
-        connection.refresh_token_encrypted, config.google.encryptionKey,
-        tokenAad(workspaceId, connection.provider_account_id, "refresh")
-      );
-      await fetch("https://oauth2.googleapis.com/revoke", {
-        method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" },
-        body: new URLSearchParams({ token: refresh }), signal: AbortSignal.timeout(10000)
-      });
-    } catch {
-      // Local credentials are removed below even if Google's revoke endpoint is unavailable.
+  if (!connections.length) return false;
+  for (const raw of connections) {
+    const connection = raw as { id: string; provider_account_id: string; refresh_token_encrypted: string | null };
+    if (connection.refresh_token_encrypted) {
+      try {
+        const refresh = decryptSecret(
+          connection.refresh_token_encrypted, config.google.encryptionKey,
+          tokenAad(workspaceId, connection.provider_account_id, "refresh")
+        );
+        await fetch("https://oauth2.googleapis.com/revoke", {
+          method: "POST",
+          headers: { "content-type": "application/x-www-form-urlencoded" },
+          body: new URLSearchParams({ token: refresh }),
+          signal: AbortSignal.timeout(10000)
+        });
+      } catch {
+        // Local credentials are always removed even if Google's revoke endpoint is unavailable.
+      }
     }
+    await db`
+      UPDATE oauth_connections
+      SET status = 'revoked', access_token_encrypted = '', refresh_token_encrypted = NULL, updated_at = now()
+      WHERE id = ${connection.id}::uuid
+    `;
   }
-  await db`
-    UPDATE oauth_connections
-    SET status = 'revoked', access_token_encrypted = '', refresh_token_encrypted = NULL, updated_at = now()
-    WHERE id = ${connection.id}::uuid
-  `;
   return true;
 }
 
