@@ -9,7 +9,7 @@ describe("intelligent planning safeguards", () => {
   });
 
   it("rejects out-of-range and self-referential dependencies", () => {
-    expect(() => validatePlanDependencies([{ dependsOn: [1] }, { dependsOn: [] }])).toThrow(/invalid step dependency/);
+    expect(() => validatePlanDependencies([{ dependsOn: [2] }, { dependsOn: [] }])).toThrow(/invalid step dependency/);
     expect(() => validatePlanDependencies([{ dependsOn: [0] }])).toThrow(/invalid step dependency/);
   });
 
