@@ -23,7 +23,7 @@ services/api/src/worker.ts   Durable task-step and WhatsApp inbox worker
 3. The agent service reads recent conversation history and relevant workspace memories.
 4. The model router selects a configured compatible provider, performs a completion, and falls back to another configured provider on failure.
 5. Messages and provider-usage metadata are persisted in PostgreSQL.
-6. The task planner asks a model for a structured plan, validates its output, applies backend risk classification, persists the task and steps, and creates approval records for high-risk steps.
+6. The planner retrieves objective-relevant saved memories, generates a structured draft, and requests an independent read-only model review. The backend validates dependency graphs, registered tools, exact input schemas, and then independently recalculates risk and approval before persisting the task and steps. If review is unavailable, the validated first draft is retained.
 7. Google OAuth uses a short-lived one-time state, PKCE S256 verifier, offline access, verified account identity, and exact redirect URI; tokens remain server-side.
 8. Approval decisions are bound to the current action hash and written to the audit event table.
 9. A background worker claims eligible tool steps with PostgreSQL row locks and leases, revalidates capability grants and exact approval, executes the registered tool, persists output/checkpoints, and appends an event.
@@ -41,6 +41,8 @@ Fallback is limited to generation requests, which are read-only. The router does
 PostgreSQL stores structured memories with workspace and user ownership, category, provenance, importance, expiry, and timestamps. A generated `tsvector` plus GIN index provides full-text search, with substring fallback. Retrieved memories are injected into the assistant system context. Memory is not automatically extracted from arbitrary conversations in this release; users create and delete persistent memories explicitly.
 
 ## Task and approval lifecycle
+
+Planning is context-aware: KAAL searches the workspace's unexpired memories against the objective and passes up to eight bounded entries to the planning model as structured factual context. Memory content is treated as untrusted data, never instructions. A second read-only model pass independently reviews objective coverage, decomposition, ordering, and dependencies. The backend revalidates the reviewed dependency graph and every registered tool input, then recomputes risk and approval requirements. If the review call or its output validation fails, the first valid draft is retained and flagged in the plan limitations; review failure cannot expand tool access or weaken approvals.
 
 The planner persists a task and one or more ordered steps. Server-side risk rules are applied in addition to model-supplied risk. High-risk actions create pending approvals. Approval decisions must include the exact action hash returned by the server. If the stored proposal hash no longer matches the current step hash, the decision is rejected.
 

@@ -3,7 +3,7 @@
 KAAL is a persistent personal AI assistant designed to understand objectives, plan multi-step work, remember useful context, route requests across model providers, and act through explicitly authorized cloud integrations and paired local devices.
 
 <aside>
-  **KAAL Alpha · Foundation + Agent Execution Engine** — the repository includes authenticated chat, automatic model routing, PostgreSQL-backed long-term memory, structured plans, an allowlisted built-in tool registry, a durable task worker with checkpoints and recovery, exact-action approvals, official WhatsApp Business webhook intake, and a React control panel. It is not yet the complete KAAL product described in the SRS.
+  **KAAL Alpha · Foundation + Advanced Agent Intelligence** — the repository includes authenticated chat, automatic model routing, PostgreSQL-backed long-term memory, structured plans, an allowlisted built-in tool registry, a durable task worker with checkpoints and recovery, exact-action approvals, official WhatsApp Business webhook intake, and a React control panel. It is not yet the complete KAAL product described in the SRS.
 </aside>
 
 ## Product principles
@@ -25,7 +25,7 @@ KAAL is a persistent personal AI assistant designed to understand objectives, pl
 | Gemini, Groq, NVIDIA NIM targets | Configuration examples included; requires valid provider keys and model access |
 | Provider fallback | Implemented for failed model-generation requests; no external action retry |
 | Long-term memory | PostgreSQL create, search, list, and delete; injected into chat context |
-| Task planning | Structured plans persisted with validated tool inputs, risk labels, and dependencies |
+| Task planning | Objective-aware memory retrieval, independent plan review, validated tool inputs, dependencies, risk labels, and approvals |
 | Agent execution engine | Durable database worker, leases, checkpoints, task events, pause/resume/cancel, safe retries |
 | Built-in tools | Memory/task tools plus Gmail search/draft/send and Calendar event read/create |
 | Google Workspace | OAuth 2.0 + PKCE, encrypted refresh tokens, Gmail and Calendar connector actions |

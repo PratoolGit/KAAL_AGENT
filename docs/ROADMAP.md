@@ -32,9 +32,18 @@
 - [x] Fixed Gmail and Google Calendar connector dispatch through the allowlisted tool registry.
 - [ ] General execution sandbox and external connector SDK.
 - [ ] Broad post-action verification and WebSocket event replay.
-- [ ] WebSocket event log and real-time task progress.
 
-## M4 — Intelligence and memory (foundation slice)
+## M4 — Advanced agent intelligence (implemented foundation)
+
+- [x] Retrieve objective-relevant, unexpired long-term memories before task planning.
+- [x] Run an independent model review to improve step decomposition, coverage, and dependencies before persisting a plan.
+- [x] Retain the first draft safely when the review pass is unavailable; never fail open on tool access.
+- [x] Deterministically revalidate dependency graphs, registered tool IDs, tool input schemas, risk, and approval requirements after review.
+- [ ] Dynamic replanning after verified step outcomes or recoverable failures.
+- [ ] Evidence-based completion summaries and user-facing outcome verification.
+- [ ] User-editable autonomy, memory retrieval, and review-depth controls.
+
+## M5 — Intelligence and memory (foundation slice)
 
 - [x] Provider-independent OpenAI-compatible transport.
 - [x] Automatic priority-based provider selection and fallback.
@@ -44,14 +53,14 @@
 - [ ] Embedding-backed vector retrieval and memory conflict resolution.
 - [ ] Configurable automatic memory extraction and retention controls.
 
-## M5 — Web control center (foundation slice)
+## M6 — Web control center (foundation slice)
 
 - [x] Dark-first React control panel.
 - [x] Chat, task planning, approvals, memory, integrations, devices, settings screens.
 - [ ] Streaming chat, file/image uploads, complete Activity Center, notification center.
 - [ ] Google OAuth UI, profile, account lifecycle, accessibility review.
 
-## M6 — Initial integrations
+## M7 — Initial integrations
 
 - [x] Official WhatsApp Business webhook intake and reply worker foundation.
 - [ ] WhatsApp templates/status events, production onboarding, compliance review.
@@ -60,37 +69,37 @@
 - [x] Google Calendar event listing and approval-gated event creation.
 - [ ] Drive, Telegram, custom REST connectors, incremental scope grants and connector health tests.
 
-## M7 — Durable autonomy
+## M8 — Durable autonomy
 
 - [x] Initial database-backed task orchestration and background worker.
 - [x] Durable task events, step checkpoints, leases, retry/recovery policy, and cancellation.
-- [x] Policy-aware dispatch for the three initial built-in tools.
+- [x] Policy-aware dispatch for the registered built-in tools.
 - [ ] Scheduler for time/event-triggered tasks.
 - [ ] General connector dispatch, parallel orchestration, and external outcome verification.
 
-## M8 — Ecosystem
+## M9 — Ecosystem
 
 - [ ] Official/custom connector SDK, MCP bridge, and reusable skills.
 - [ ] Community plugin manifest, sandbox, signing, review, and revocation.
 - [ ] Integration Hub catalog and lifecycle controls.
 
-## M9 — Voice
+## M10 — Voice
 
 - [ ] Speech-to-text and text-to-speech providers.
 - [ ] Voice selection, streaming, interruption, and opt-in wake word.
 
-## M10 — Windows
+## M11 — Windows
 
 - [x] Device pairing protocol, scoped grants, heartbeat, and revocation groundwork.
 - [ ] Windows companion UX and secure execution agent.
 - [ ] Approved folder, app-launch, and browser operations with local audit.
 - [ ] Emergency disconnect and offline resume checks.
 
-## M11 — Android
+## M12 — Android
 
 - [ ] React Native app, secure session storage, chat, voice, notifications, approvals.
 
-## M12 — Hardening and release
+## M13 — Hardening and release
 
 - [ ] Security review, tenant isolation, load/recovery tests, backup/restore.
 - [ ] Monitoring, deployment automation, release signing, and rollback.
