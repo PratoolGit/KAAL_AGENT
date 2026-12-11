@@ -175,7 +175,7 @@ export async function createTaskPlan(db: Database, config: AppConfig, input: {
         await tx`INSERT INTO approvals (workspace_id, task_id, step_id, action_hash) VALUES (${input.workspaceId}::uuid, ${id}::uuid, ${(stored as { id: string }).id}::uuid, ${hash})`;
       }
     }
-    await db`INSERT INTO audit_events (workspace_id, actor_user_id, task_id, action, resource_type, resource_id, metadata)
+    await tx`INSERT INTO audit_events (workspace_id, actor_user_id, task_id, action, resource_type, resource_id, metadata)
       VALUES (${input.workspaceId}::uuid, ${input.userId}::uuid, ${id}::uuid, 'task.plan.created', 'task', ${id}, ${tx.json({ steps: steps.length, executable, pendingApproval, reviewPerformed: review.performed })})`;
     const [firstStep] = await tx`SELECT id FROM task_steps WHERE task_id = ${id}::uuid ORDER BY step_order LIMIT 1`;
     if (firstStep) await tx`INSERT INTO task_step_events (workspace_id, task_id, step_id, event_type, message, metadata)
