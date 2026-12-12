@@ -4,6 +4,7 @@ import type { Database } from "../db.js";
 import { createMemory, searchMemories } from "../memory/service.js";
 import { createGmailDraft, searchGmail, sendGmailMessage } from "../integrations/google/gmail.js";
 import { createCalendarEvent, listCalendarEvents } from "../integrations/google/calendar.js";
+import { searchGoogleDriveFiles } from "../integrations/google/drive.js";
 
 export interface ToolContext {
   db: Database;
@@ -107,6 +108,13 @@ const tools: KaalTool[] = [
       ...(typeof input.timeMax === "string" ? { timeMax: input.timeMax } : {}),
       maxResults: Number(input.maxResults)
     })
+  },
+  {
+    id: "drive.search_files",
+    description: "Search filenames and full-text metadata for files available to KAAL in the connected Google Drive. Returns file metadata and links only; does not download file contents.",
+    capability: "drive.read", risk: "low", environment: "cloud", requiresApproval: false, idempotent: true,
+    inputSchema: z.object({ query: z.string().trim().max(200).default(""), maxResults: z.number().int().min(1).max(50).default(10) }).strict(),
+    execute: async (context, input) => searchGoogleDriveFiles(context.db, context.config, context.workspaceId, context.userId, String(input.query), Number(input.maxResults))
   },
   {
     id: "calendar.create_event",

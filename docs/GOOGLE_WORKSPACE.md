@@ -96,3 +96,8 @@ Access and refresh tokens are encrypted with AES-256-GCM. Associated data binds 
 - **Authorization expired or was revoked:** Reconnect the Google account from Integrations.
 - **API returns a permission error:** Check that Gmail API and Calendar API are enabled in the same Google Cloud project and that the OAuth consent/test-user configuration is valid.
 - **Task fails after an approved action:** Check task events and Google itself before retrying. Draft, send and event-create tools are non-idempotent and will not be blindly replayed.
+
+
+## Google Drive permission
+
+The Connections Hub additionally requests the narrow `https://www.googleapis.com/auth/drive.file` OAuth scope for Drive metadata search. This scope is limited to files created by KAAL or explicitly opened/shared with the KAAL app; it does not grant KAAL blanket access to the user's entire Drive. Existing Google connections must reconnect and consent to this additional scope. The first Drive adapter searches filenames/metadata and returns links; it does not download or index Drive file content.

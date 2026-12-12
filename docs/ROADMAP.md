@@ -30,6 +30,9 @@
 - [x] Pause/resume/cancel controls and idempotency-bounded retries/recovery.
 - [x] Exact-action approvals gate protected built-in memory writes.
 - [x] Fixed Gmail and Google Calendar connector dispatch through the allowlisted tool registry.
+- [x] Read-only Google Drive metadata search gated by the limited `drive.file` OAuth scope.
+- [x] Cloud database connection catalog for MongoDB Atlas and managed PostgreSQL-compatible providers; verify-only connection tests and encrypted credential vault.
+- [ ] Explicit per-database schema/table/collection selection and safe read-only data tools; writes require a separate permission and approval design.
 - [ ] General execution sandbox and external connector SDK.
 - [ ] Broad post-action verification and WebSocket event replay.
 
@@ -67,7 +70,8 @@
 - [x] Google Workspace OAuth connection with encrypted credentials and token refresh.
 - [x] Gmail search, approval-gated draft creation and approval-gated sending.
 - [x] Google Calendar event listing and approval-gated event creation.
-- [ ] Drive, Telegram, custom REST connectors, incremental scope grants and connector health tests.
+- [x] Drive file metadata search with incremental OAuth re-consent.
+- [ ] Telegram, custom REST connectors, and generic connector health framework.
 
 ## M8 — Durable autonomy
 
@@ -91,6 +95,9 @@
 ## M11 — Windows
 
 - [x] Device pairing protocol, scoped grants, heartbeat, and revocation groundwork.
+- [x] Fast Windows launcher for local services, first-run configuration, service health checks, and auto-open.
+- [x] Installable PWA shell for a standalone app window.
+- [ ] Native bundled MSI/EXE, signed releases, and Windows service lifecycle management.
 - [ ] Windows companion UX and secure execution agent.
 - [ ] Approved folder, app-launch, and browser operations with local audit.
 - [ ] Emergency disconnect and offline resume checks.

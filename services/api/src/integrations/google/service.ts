@@ -11,7 +11,8 @@ export const GOOGLE_SCOPES = [
   "https://www.googleapis.com/auth/gmail.readonly",
   "https://www.googleapis.com/auth/gmail.compose",
   "https://www.googleapis.com/auth/calendar.events.owned.readonly",
-  "https://www.googleapis.com/auth/calendar.events.owned"
+  "https://www.googleapis.com/auth/calendar.events.owned",
+  "https://www.googleapis.com/auth/drive.file"
 ] as const;
 
 interface GoogleTokenResponse {
@@ -217,6 +218,7 @@ export async function getGoogleConnectionStatus(db: Database, config: AppConfig,
     status: row?.status ?? "not_connected",
     email: row?.account_email ?? null,
     scopes: row?.scopes ?? [],
+    driveEnabled: Boolean(row?.scopes?.includes("https://www.googleapis.com/auth/drive.file")),
     connectedAt: row?.connected_at ? new Date(row.connected_at).toISOString() : null
   };
 }

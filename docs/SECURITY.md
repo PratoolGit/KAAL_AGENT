@@ -62,3 +62,10 @@ Fastify redacts authorization and cookie headers. Audit rows capture metadata an
 - Add provider idempotency/reconciliation for Gmail send, drafts, and Calendar writes; ambiguous external outcomes remain manual-review-only.
 - Add isolated browser workers and a signed, sandboxed local companion runtime.
 - Add dependency scanning, secret scanning, penetration testing, and tenant-isolation tests before beta.
+
+
+## Cloud database credential vault
+
+Remote database URIs are accepted only over the authenticated, workspace-scoped Connections API. The server tests each new connection before persisting it, encrypts the complete URI with AES-256-GCM and per-connection associated data, and never returns or logs the original URI in normal API responses. List endpoints expose safe metadata only. API route logs redact authorization headers; provider error details returned to clients are normalized.
+
+PostgreSQL-compatible connections require TLS and public-hostname resolution; MongoDB inputs are restricted to Atlas SRV hostnames. Deployment egress controls and managed-provider network allowlists remain required defenses. This alpha does not provide arbitrary SQL/MongoDB queries, schema enumeration, or database write tools to models. Those capabilities require a separate explicit dataset and capability grant design.

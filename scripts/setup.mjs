@@ -7,6 +7,7 @@ import { stdin, stdout } from "node:process";
 import { parse } from "dotenv";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const quickMode = process.argv.includes("--quick");
 const apiDirectory = resolve(root, "services", "api");
 const envPath = resolve(apiDirectory, ".env");
 await fs.mkdir(apiDirectory, { recursive: true });
@@ -169,18 +170,40 @@ try {
     providers = [];
   }
 
-  if (providers.length) {
-    const keep = await yes("Keep the existing model provider configuration?", true);
-    if (!keep) providers = [];
-  }
+  if (quickMode) {
+    if (!providers.length) {
+      const configureGroq = await yes("Add a Groq API key now? Press Enter to skip and configure it later.", false);
+      if (configureGroq) {
+        const apiKey = await askSecret("Groq API key");
+        if (apiKey) {
+          env.GROQ_API_KEY = apiKey;
+          providers.push({
+            id: "groq", name: "Groq", baseUrl: "https://api.groq.com/openai/v1",
+            apiKeyEnv: "GROQ_API_KEY", model: "openai/gpt-oss-120b",
+            priority: 10, capabilities: ["text", "json"], enabled: true
+          });
+          console.log("  Groq is configured for automatic model selection.");
+        } else {
+          console.log("  No AI key entered. You can add one later with npm run setup.");
+        }
+      }
+    } else {
+      console.log("Existing model provider configuration has been kept.");
+    }
+  } else {
+    if (providers.length) {
+      const keep = await yes("Keep the existing model provider configuration?", true);
+      if (!keep) providers = [];
+    }
 
-  const addFirst = providers.length
-    ? await yes("Add another AI provider for automatic fallback?", false)
-    : await yes("Configure an AI provider now?", true);
-  if (addFirst) {
-    await addProvider(providers);
-    while (await yes("Add another provider for automatic fallback?", false)) {
+    const addFirst = providers.length
+      ? await yes("Add another AI provider for automatic fallback?", false)
+      : await yes("Configure an AI provider now?", true);
+    if (addFirst) {
       await addProvider(providers);
+      while (await yes("Add another provider for automatic fallback?", false)) {
+        await addProvider(providers);
+      }
     }
   }
 
@@ -193,9 +216,9 @@ try {
 
   console.log("\nKAAL setup file created: services/api/.env");
   console.log("API token (paste this once into the KAAL connection dialog):\n" + env.KAAL_API_TOKEN);
-  console.log("\nNext: run npm run dev:local");
+  console.log("\nNext: run npm run quickstart (or use Start-KAAL.bat on Windows).");
   console.log("Local mode creates a persistent embedded database, applies migrations, and starts the API, worker, and web UI.");
-  if (!providers.length) console.log("No AI provider is configured yet. Run npm run setup again and add one before using AI features.");
+  if (!providers.length) console.log("No AI provider is configured yet. Run npm run setup and add a model key before using AI features.");
   console.log("Google Workspace and WhatsApp Business remain optional integrations; configure them only when you are ready.");
 } catch (error) {
   console.error(error instanceof Error ? error.message : "KAAL setup failed.");

@@ -3,7 +3,7 @@
 KAAL is a persistent personal AI assistant designed to understand objectives, plan multi-step work, remember useful context, route requests across model providers, and act through explicitly authorized cloud integrations and paired local devices.
 
 <aside>
-  **KAAL Alpha · Foundation + Advanced Agent Intelligence** — the repository includes authenticated chat, automatic model routing, PostgreSQL-backed long-term memory, structured plans, an allowlisted built-in tool registry, a durable task worker with checkpoints and recovery, exact-action approvals, official WhatsApp Business webhook intake, and a React control panel. It is not yet the complete KAAL product described in the SRS.
+  **KAAL Alpha · Agent Intelligence + Fast Start + Connections Hub** — the repository includes authenticated chat, automatic model routing, PostgreSQL-backed long-term memory, structured plans, an allowlisted built-in tool registry, a durable task worker with checkpoints and recovery, exact-action approvals, official WhatsApp Business webhook intake, and a React control panel. It is not yet the complete KAAL product described in the SRS.
 </aside>
 
 ## Product principles
@@ -27,14 +27,16 @@ KAAL is a persistent personal AI assistant designed to understand objectives, pl
 | Long-term memory | PostgreSQL create, search, list, and delete; injected into chat context |
 | Task planning | Objective-aware memory retrieval, independent plan review, validated tool inputs, dependencies, risk labels, and approvals |
 | Agent execution engine | Durable database worker, leases, checkpoints, task events, pause/resume/cancel, safe retries |
-| Built-in tools | Memory/task tools plus Gmail search/draft/send and Calendar event read/create |
-| Google Workspace | OAuth 2.0 + PKCE, encrypted refresh tokens, Gmail and Calendar connector actions |
+| Built-in tools | Memory/task tools, Gmail, Calendar, and scoped read-only Google Drive file search |
+| Google Workspace | OAuth 2.0 + PKCE, encrypted refresh tokens, Gmail, Calendar, and limited Drive file search |
 | Approval foundation | Pending approval records; approval bound to the exact proposed action hash |
 | WhatsApp Business | Meta webhook verification, HMAC validation, idempotent inbox, background reply worker |
 | Windows companion pairing | One-time pairing code, device token hashing, scoped capability grants, heartbeat, revoke |
 | Cloud browser execution | Planned; not enabled in this foundation build |
 | Windows local execution | Pairing protocol and policy groundwork only; action runtime is planned |
-| Google OAuth for Workspace | Implemented for Gmail/Calendar connection; API-token remains the KAAL app login bootstrap |
+| Cloud database connections | MongoDB Atlas plus managed PostgreSQL providers; connection test, encrypted secret storage, metadata-only UI; no arbitrary query execution |
+| Windows quick launch | Single-click Windows launcher and installable PWA shell; a signed native MSI/EXE is still planned |
+| Google OAuth for Workspace | Implemented for Gmail/Calendar/Drive file permission; API-token remains the KAAL app login bootstrap |
 | Android client | Planned |
 | Voice | Planned |
 | Plugins / MCP / skills runtime | Planned |
@@ -52,31 +54,28 @@ Docker, Redis, and Ollama are not mandatory dependencies.
 
 ## Quick start
 
-KAAL includes a guided first-run setup and an all-in-one local profile. You do not need to install PostgreSQL just to run the personal/local version.
+KAAL includes a fast first-run path and an all-in-one local profile. You do not need to install PostgreSQL for the single-user local version.
 
-### 1. Install dependencies
+### Windows — one-click launch
+
+1. Install Node.js 22.12 or newer once.
+2. Double-click `Start-KAAL.bat`.
+3. On the first run, KAAL installs its npm dependencies, generates local security keys, and offers an optional Groq API-key prompt.
+4. KAAL starts its embedded database, API, worker, and web UI, then opens your browser.
+
+You can install the opened KAAL web app as a standalone desktop window using Chrome or Edge's **Install app** option. The current desktop experience is an installable PWA shell running the local services; a bundled native MSI/EXE installer and background Windows service are future work.
+
+### Other platforms / manual setup
 
 ```bash
 npm install
-```
-
-### 2. Run the setup wizard
-
-```bash
 npm run setup
+npm run quickstart
 ```
 
-The wizard generates a strong KAAL API token and encryption key, then helps configure one or more OpenAI-compatible model providers. Groq is the recommended quick start; Gemini, NVIDIA NIM, and custom compatible endpoints are also supported. API keys are stored only in the server-side `services/api/.env` file, which is ignored by Git. The API token is shown at the end so you can connect the web UI.
+Use `npm run setup` for the full provider wizard or `npm run setup:quick` for the fast path. The full wizard supports Groq, Gemini, NVIDIA NIM, and custom OpenAI-compatible models. Provider API keys stay in the ignored server-side `services/api/.env` file. The workspace API token is printed once so you can paste it into the KAAL connection dialog.
 
-You can skip provider setup and run the wizard again later, but AI chat and planning need at least one working provider API key.
-
-### 3. Start the complete local application
-
-```bash
-npm run dev:local
-```
-
-This single command starts a persistent embedded PostgreSQL-compatible database, applies migrations, and launches the API, task worker, and web UI. Open [http://localhost:5173](http://localhost:5173), paste the API token from the setup wizard, and start using KAAL.
+The quick launcher starts the persistent embedded PostgreSQL-compatible database, applies migrations, launches the API/worker/web UI, waits for health checks, and opens [http://localhost:5173](http://localhost:5173).
 
 Local data is stored under `data/kaal`. The embedded database is bound to `127.0.0.1`; do not expose its database port to your network.
 
@@ -84,7 +83,7 @@ Local data is stored under `data/kaal`. The embedded database is bound to `127.0
 
 The embedded database is intended for the single-user local profile. For a hosted or multi-user deployment, keep using a regular PostgreSQL server: set `DATABASE_URL` in `services/api/.env`, run `npm run db:migrate`, then start the API, web app, and worker using the standard commands below. PGlite Socket documents that its connection multiplexer does not guarantee every normal multi-client PostgreSQL use case; the local mode does not replace production PostgreSQL.
 
-Google Workspace and WhatsApp Business remain optional official integrations. Their OAuth, business-account, consent, and provider credentials cannot be eliminated by a local setup wizard; configure them when you enable those services. See [Quick start and deployment profiles](docs/QUICKSTART.md) for complete setup and migration notes.
+Google Workspace, WhatsApp Business, and cloud database links remain optional integrations. Google OAuth and provider/network permissions cannot be bypassed by the local setup wizard. See [Connections Hub](docs/CONNECTORS.md) and [Google Workspace setup](docs/GOOGLE_WORKSPACE.md). See [Quick start and deployment profiles](docs/QUICKSTART.md) for complete setup and migration notes.
 
 ### Standard service commands
 
@@ -173,7 +172,7 @@ npm run build
 
 ## Built-in execution tools
 
-The server registry exposes `memory.search`, `memory.save`, `task.list`, `gmail.search`, `gmail.create_draft`, `gmail.send`, `calendar.list_events`, and `calendar.create_event`. Search/list tools are read-only. Draft creation, sending, memory writes, and Calendar writes always require approval. Every model-proposed tool ID and input is validated against the registry; backend permissions and Google connection scopes are checked again at execution time. Unknown tools and unsupported `cloud_browser` / `windows_local` steps remain manual. There is no arbitrary shell, script, browser, or Windows action execution in this release.
+The server registry exposes `memory.search`, `memory.save`, `task.list`, `gmail.search`, `gmail.create_draft`, `gmail.send`, `calendar.list_events`, `calendar.create_event`, and read-only `drive.search_files` when its Drive permission is granted. Search/list tools are read-only. Draft creation, sending, memory writes, and Calendar writes always require approval. Every model-proposed tool ID and input is validated against the registry; backend permissions and Google connection scopes are checked again at execution time. Unknown tools and unsupported `cloud_browser` / `windows_local` steps remain manual. There is no arbitrary shell, script, browser, or Windows action execution in this release.
 
 Task steps are claimed through PostgreSQL row locks and expiring leases. The worker persists step output/checkpoints and a task event timeline. Only idempotent built-in tools can be replayed after an interruption; ambiguous non-idempotent work is marked failed for manual review. Expired approvals block their step and pause the task.
 
@@ -189,7 +188,7 @@ Task steps are claimed through PostgreSQL row locks and expiring leases. The wor
 - Inbound WhatsApp messages are accepted only after webhook signature validation; unknown contacts are ignored.
 - A WhatsApp send timeout is not blindly retried because Meta may already have accepted the request.
 
-See [Security model](docs/SECURITY.md), [Architecture](docs/ARCHITECTURE.md), and the source [SRS](docs/SRS.md).
+See [Security model](docs/SECURITY.md), [Architecture](docs/ARCHITECTURE.md), [Connections Hub](docs/CONNECTORS.md), and the source [SRS](docs/SRS.md).
 
 ## Status and next milestones
 

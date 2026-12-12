@@ -301,26 +301,54 @@ function MemoryPage({ api, connected, notify }: { api: ReturnType<typeof useKaal
 }
 
 function IntegrationsPage({ api, connected, notify }: { api: ReturnType<typeof useKaalApi>; connected: boolean; notify: (v: string) => void }) {
-  const [items, setItems] = useState<Array<{ id: string; name: string; type: string; configured: boolean; status: string; note?: string; model?: string }>>([]);
+  type Integration = { id: string; name: string; type: string; configured: boolean; status: string; note?: string; model?: string };
+  type DbProvider = { id: string; name: string; engine: "mongodb" | "postgresql"; hint: string; description: string };
+  type DbConnection = { id: string; provider_id: string; name: string; engine: string; host: string; database_name: string; status: string; last_tested_at: string };
+  type DriveFile = { id: string; name: string; mimeType: string; modifiedTime: string | null; webViewLink: string | null; size: string | null };
+  const [items, setItems] = useState<Integration[]>([]);
   const [waId, setWaId] = useState("");
   const [label, setLabel] = useState("");
   const [contacts, setContacts] = useState<Array<{ id: string; wa_id: string; label?: string }>>([]);
-  const [google, setGoogle] = useState<{ configured: boolean; connected: boolean; status: string; email: string | null; scopes: string[] } | null>(null);
+  const [google, setGoogle] = useState<{ configured: boolean; connected: boolean; status: string; email: string | null; scopes: string[]; driveEnabled?: boolean } | null>(null);
   const [googleBusy, setGoogleBusy] = useState(false);
+  const [providers, setProviders] = useState<DbProvider[]>([]);
+  const [connections, setConnections] = useState<DbConnection[]>([]);
+  const [databaseProvider, setDatabaseProvider] = useState("mongodb_atlas");
+  const [databaseName, setDatabaseName] = useState("");
+  const [connectionString, setConnectionString] = useState("");
+  const [databaseBusy, setDatabaseBusy] = useState(false);
+  const [driveQuery, setDriveQuery] = useState("");
+  const [driveFiles, setDriveFiles] = useState<DriveFile[]>([]);
+  const [driveBusy, setDriveBusy] = useState(false);
   const refresh = useCallback(async () => {
     if (!connected) return;
     try {
-      const [integrations, registered, googleStatus] = await Promise.all([
-        api<typeof items>("/integrations"),
-        api<typeof contacts>("/integrations/whatsapp/contacts"),
-        api<typeof google>("/google/status")
+      const [integrations, registered, googleStatus, savedConnections, availableProviders] = await Promise.all([
+        api<Integration[]>("/integrations"),
+        api<Array<{ id: string; wa_id: string; label?: string }>>("/integrations/whatsapp/contacts"),
+        api<typeof google>("/google/status"),
+        api<DbConnection[]>("/connections"),
+        api<DbProvider[]>("/connections/providers")
       ]);
-      setItems(integrations); setContacts(registered); setGoogle(googleStatus);
+      setItems(integrations);
+      setContacts(registered);
+      setGoogle(googleStatus);
+      setConnections(savedConnections);
+      setProviders(availableProviders);
     } catch (error) { notify(error instanceof Error ? error.message : "Unable to load integrations"); }
   }, [api, connected, notify]);
   useEffect(() => { void refresh(); }, [refresh]);
-  const addContact = async (event: FormEvent) => { event.preventDefault(); try { await api("/integrations/whatsapp/contacts", { method: "POST", body: JSON.stringify({ waId, label }) }); setWaId(""); setLabel(""); notify("WhatsApp contact connected."); await refresh(); } catch (error) { notify(error instanceof Error ? error.message : "Unable to connect contact"); } };
-  const removeContact = async (id: string) => { try { await api(`/integrations/whatsapp/contacts/${id}`, { method: "DELETE" }); await refresh(); } catch (error) { notify(error instanceof Error ? error.message : "Unable to remove contact"); } };
+  const addContact = async (event: FormEvent) => {
+    event.preventDefault();
+    try {
+      await api("/integrations/whatsapp/contacts", { method: "POST", body: JSON.stringify({ waId, label }) });
+      setWaId(""); setLabel(""); notify("WhatsApp contact connected."); await refresh();
+    } catch (error) { notify(error instanceof Error ? error.message : "Unable to connect contact"); }
+  };
+  const removeContact = async (id: string) => {
+    try { await api(`/integrations/whatsapp/contacts/${id}`, { method: "DELETE" }); await refresh(); }
+    catch (error) { notify(error instanceof Error ? error.message : "Unable to remove contact"); }
+  };
   const connectGoogle = async () => {
     setGoogleBusy(true);
     try {
@@ -336,24 +364,99 @@ function IntegrationsPage({ api, connected, notify }: { api: ReturnType<typeof u
     setGoogleBusy(true);
     try {
       await api("/google/connection", { method: "DELETE" });
-      notify("Google connection removed from KAAL.");
-      await refresh();
+      setDriveFiles([]); notify("Google connection removed from KAAL."); await refresh();
     } catch (error) { notify(error instanceof Error ? error.message : "Unable to disconnect Google"); }
     finally { setGoogleBusy(false); }
   };
+  const addDatabaseConnection = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!databaseName.trim() || !connectionString.trim() || databaseBusy) return;
+    setDatabaseBusy(true);
+    try {
+      await api("/connections", { method: "POST", body: JSON.stringify({
+        providerId: databaseProvider, name: databaseName.trim(), connectionString: connectionString.trim()
+      }) });
+      setDatabaseName(""); setConnectionString("");
+      notify("Database connection verified and encrypted in KAAL's credential vault.");
+      await refresh();
+    } catch (error) { notify(error instanceof Error ? error.message : "Could not connect this database"); }
+    finally { setDatabaseBusy(false); }
+  };
+  const testDatabaseConnection = async (id: string) => {
+    try {
+      await api(`/connections/${id}/test`, { method: "POST" });
+      notify("Database connection test passed."); await refresh();
+    } catch (error) { notify(error instanceof Error ? error.message : "Database connection test failed"); await refresh(); }
+  };
+  const removeDatabaseConnection = async (id: string) => {
+    if (!window.confirm("Remove this saved database connection and its encrypted credential?")) return;
+    try {
+      await api(`/connections/${id}`, { method: "DELETE" });
+      notify("Database connection removed."); await refresh();
+    } catch (error) { notify(error instanceof Error ? error.message : "Unable to remove database connection"); }
+  };
+  const searchDrive = async (event?: FormEvent) => {
+    event?.preventDefault();
+    setDriveBusy(true);
+    try {
+      const result = await api<{ files: DriveFile[] }>("/google/drive/files?q=" + encodeURIComponent(driveQuery.trim()) + "&pageSize=20");
+      setDriveFiles(result.files);
+      if (!result.files.length) notify("No matching files were visible to the KAAL Drive app connection.");
+    } catch (error) { notify(error instanceof Error ? error.message : "Google Drive search failed"); }
+    finally { setDriveBusy(false); }
+  };
   const googleReady = Boolean(google?.configured);
   const googleConnected = Boolean(google?.connected);
+  const driveEnabled = Boolean(google?.driveEnabled);
+  const selectedProvider = providers.find(provider => provider.id === databaseProvider);
   return <div className="page-content">
-    <PageHeading eyebrow="INTEGRATION HUB" title="Bring your world together." subtitle="Connect services through official APIs. Each connection is scoped, visible, and revocable." />
-    <div className="integration-grid">{items.map((item) => <div className="integration-card" key={item.id}><div className="integration-icon">{item.id.includes("whatsapp") ? "◉" : item.id.includes("google") ? "G" : "✧"}</div><div className="integration-info"><div className="integration-name">{item.name}</div><small>{item.note ?? item.model ?? (item.type === "ai_provider" ? "AI model provider" : "Service integration")}</small></div><span className={`integration-status ${item.id === "google_workspace" ? (googleConnected ? "ready" : "pending") : (item.configured ? "ready" : "pending")}`}>{item.id === "google_workspace" ? (googleConnected ? "CONNECTED" : "CONNECT") : (item.configured ? "READY" : "SETUP")}</span></div>)}</div>
-    <div className="whatsapp-setup google-setup"><div><div className="eyebrow">GOOGLE WORKSPACE</div><h2>{googleConnected ? "Google is connected." : "Connect Gmail and Calendar."}</h2><p>{googleConnected ? `KAAL is authorized as ${google?.email}. Gmail and Calendar tools use this account and never expose OAuth tokens to the browser.` : "Authorize KAAL with your Google account. You can search mail and calendar events; drafting, sending email, and creating events require a separate KAAL approval."}</p></div>
-      {googleConnected ? <div className="google-connected"><span className="status-led online" /> <strong>{google?.email}</strong><button className="danger-outline" onClick={() => void disconnectGoogle()} disabled={googleBusy}>Disconnect Google</button></div> : <button className="primary-button google-connect-button" onClick={() => void connectGoogle()} disabled={!connected || !googleReady || googleBusy}>{googleBusy ? "Opening Google…" : googleReady ? "Connect Google account ↗" : "Configure Google OAuth on server"}</button>}
-      <small className="muted">Requested access: Gmail search and draft/send; Calendar event read/write on your primary calendar. Write actions require approval. OAuth credentials are encrypted at rest on the KAAL server.</small>
-    </div>
-    <div className="whatsapp-setup"><div><div className="eyebrow">WHATSAPP BUSINESS</div><h2>Choose who KAAL can reply to.</h2><p>Register an opted-in phone number. Inbound text messages delivered by Meta's official Cloud API are queued for the KAAL worker.</p></div><form onSubmit={addContact}><input value={waId} onChange={(e) => setWaId(e.target.value)} placeholder="Phone number with country code" /><input value={label} onChange={(e) => setLabel(e.target.value)} placeholder="Label (optional)" /><button className="primary-button" type="submit" disabled={!connected || !waId.trim()}>Add contact</button></form><div className="contact-list">{contacts.map((contact) => <div className="contact-row" key={contact.id}><span>◉</span><strong>{contact.label || contact.wa_id}</strong><small>{contact.wa_id}</small><button onClick={() => void removeContact(contact.id)}>Disconnect</button></div>)}</div></div>
+    <PageHeading eyebrow="INTEGRATION HUB" title="Bring your world together." subtitle="Connect AI services, cloud databases, file storage, and communication tools. Each connection is scoped, visible, and revocable." />
+    <div className="integration-grid">{items.map((item) => <div className="integration-card" key={item.id}><div className="integration-icon">{item.id.includes("whatsapp") ? "◉" : item.id.includes("google") ? "G" : item.type === "database" ? "▤" : "✧"}</div><div className="integration-info"><div className="integration-name">{item.name}</div><small>{item.note ?? item.model ?? (item.type === "ai_provider" ? "AI model provider" : "Service integration")}</small></div><span className={`integration-status ${item.configured ? "ready" : "pending"}`}>{item.configured ? "CONNECTED" : "SETUP"}</span></div>)}</div>
+
+    <section className="whatsapp-setup database-setup">
+      <div className="section-title-row"><div><div className="eyebrow">CLOUD DATABASES</div><h2>Connect your data stores.</h2></div><span className="integration-status ready">{providers.length} PROVIDERS</span></div>
+      <p>Connect MongoDB Atlas or a managed PostgreSQL service. KAAL verifies the credentials, encrypts the connection URI, and stores only safe connection metadata in the UI.</p>
+      <form className="database-form" onSubmit={addDatabaseConnection}>
+        <label>Provider<select value={databaseProvider} onChange={e => setDatabaseProvider(e.target.value)}>{providers.map(provider => <option key={provider.id} value={provider.id}>{provider.name}</option>)}</select></label>
+        <label>Connection name<input value={databaseName} onChange={e => setDatabaseName(e.target.value)} placeholder="e.g. Main app database" required maxLength={100} /></label>
+        <label className="database-uri-field">Connection URI<textarea value={connectionString} onChange={e => setConnectionString(e.target.value)} placeholder={selectedProvider?.hint ?? "Paste your database connection URI"} rows={3} autoComplete="off" spellCheck={false} required /></label>
+        <div className="database-form-foot"><small>{selectedProvider?.description ?? "The connection is verified before it is saved."} Test uses a read-only ping only.</small><button className="primary-button" type="submit" disabled={!connected || databaseBusy || !databaseName.trim() || !connectionString.trim()}>{databaseBusy ? "Verifying…" : "Verify & connect ↗"}</button></div>
+      </form>
+      <div className="database-connection-list">
+        {connections.length ? connections.map(connection => <div className="database-connection-row" key={connection.id}>
+          <div className="database-connection-icon">{connection.engine === "mongodb" ? "M" : "PG"}</div>
+          <div className="database-connection-copy"><strong>{connection.name}</strong><small>{connection.host} · {connection.database_name} · {connection.engine.toUpperCase()}</small></div>
+          <span className={`integration-status ${connection.status === "connected" ? "ready" : "pending"}`}>{connection.status.toUpperCase()}</span>
+          <button className="soft-button" onClick={() => void testDatabaseConnection(connection.id)}>Test</button>
+          <button className="danger-outline" onClick={() => void removeDatabaseConnection(connection.id)}>Remove</button>
+        </div>) : <div className="empty-card compact-empty"><strong>No cloud databases connected</strong><p>Choose a provider above to securely add your first connection.</p></div>}
+      </div>
+      <small className="muted">Available: MongoDB Atlas, Supabase, Neon, Railway, Render, Amazon RDS, Azure Database for PostgreSQL, CockroachDB, Aiven and custom PostgreSQL. Connections are not exposed as arbitrary SQL or MongoDB query tools.</small>
+    </section>
+
+    <section className="whatsapp-setup google-setup">
+      <div className="eyebrow">GOOGLE WORKSPACE + DRIVE</div>
+      <h2>{googleConnected ? "Your Google account is linked." : "Connect Gmail, Calendar and Drive."}</h2>
+      <p>{googleConnected ? `KAAL is authorized as ${google?.email}. Gmail and Calendar access stays server-side. ` : "Authorize KAAL with your Google account. Email and calendar writes remain approval-gated."}
+        Drive access is limited to files created by KAAL or explicitly opened/shared with this app. KAAL does not request full-drive indexing access.</p>
+      {googleConnected ? <div className="google-connected"><span className="status-led online" /><strong>{google?.email}</strong>
+        {!driveEnabled ? <button className="primary-button" onClick={() => void connectGoogle()} disabled={googleBusy}>{googleBusy ? "Opening Google…" : "Enable Google Drive ↗"}</button> : <span className="integration-status ready">DRIVE ENABLED</span>}
+        <button className="danger-outline" onClick={() => void disconnectGoogle()} disabled={googleBusy}>Disconnect Google</button>
+      </div> : <button className="primary-button google-connect-button" onClick={() => void connectGoogle()} disabled={!connected || !googleReady || googleBusy}>{googleBusy ? "Opening Google…" : googleReady ? "Connect Google account ↗" : "Configure Google OAuth on server"}</button>}
+      <small className="muted">Google credentials and refresh tokens remain encrypted on the KAAL server. Existing Google users must reconnect once to grant the additional Drive permission.</small>
+      {driveEnabled ? <div className="drive-search-panel">
+        <form className="drive-search-form" onSubmit={searchDrive}><input value={driveQuery} onChange={e => setDriveQuery(e.target.value)} placeholder="Search your KAAL-accessible Drive files…" /><button className="soft-button" type="submit" disabled={driveBusy}>{driveBusy ? "Searching…" : "Search Drive"}</button></form>
+        {driveFiles.length ? <div className="drive-file-list">{driveFiles.map(file => <a className="drive-file-row" key={file.id} href={file.webViewLink ?? "#"} target="_blank" rel="noreferrer"><span className="drive-file-icon">▧</span><span><strong>{file.name}</strong><small>{file.mimeType} · {file.modifiedTime ? new Date(file.modifiedTime).toLocaleDateString() : "Date unavailable"}</small></span><b>↗</b></a>)}</div> : <p className="muted">Search files that have been opened or shared with KAAL.</p>}
+      </div> : null}
+    </section>
+
+    <section className="whatsapp-setup">
+      <div className="eyebrow">WHATSAPP BUSINESS</div><h2>Choose who KAAL can reply to.</h2><p>Register an opted-in phone number. Inbound text messages delivered by Meta's official Cloud API are queued for the KAAL worker.</p>
+      <form onSubmit={addContact}><input value={waId} onChange={e => setWaId(e.target.value)} placeholder="Phone number with country code" /><input value={label} onChange={e => setLabel(e.target.value)} placeholder="Label (optional)" /><button className="primary-button" type="submit" disabled={!connected || !waId.trim()}>Add contact</button></form>
+      <div className="contact-list">{contacts.map(contact => <div className="contact-row" key={contact.id}><span>◉</span><strong>{contact.label || contact.wa_id}</strong><small>{contact.wa_id}</small><button onClick={() => void removeContact(contact.id)}>Disconnect</button></div>)}</div>
+    </section>
   </div>;
 }
-
 function DevicesPage({ api, connected, notify }: { api: ReturnType<typeof useKaalApi>; connected: boolean; notify: (v: string) => void }) {
   const [devices, setDevices] = useState<Array<{ id: string; name: string; platform: string; status: string; granted_capabilities: string[]; last_seen_at: string }>>([]);
   const [pairing, setPairing] = useState<{ code: string; expiresInSeconds: number; grantedCapabilities: string[] } | null>(null);

@@ -17,3 +17,35 @@
 .google-connected strong{font-size:11px;color:#dbe9e0;flex:1;min-width:180px}
 .google-connect-button{margin:12px 0}
 .google-setup>small{display:block;margin-top:12px;max-width:760px;line-height:1.6}
+
+
+.database-setup>p{font-size:10px;line-height:1.7;color:#929bad;max-width:780px}
+.database-form{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:17px 0;padding:15px;border:1px solid var(--line);border-radius:11px;background:rgba(7,9,15,.35)}
+.database-form label{display:grid;gap:7px;font:9px 'DM Mono',monospace;color:#a8b0c0}
+.database-form input,.database-form select,.database-form textarea{width:100%;min-width:0;border:1px solid var(--line2);border-radius:8px;background:#0b0e16;color:#e3e6ef;padding:10px;font:10px 'DM Sans',sans-serif;outline:0}
+.database-form select{color:#ddd7fa}
+.database-uri-field{grid-column:1/-1}
+.database-form textarea{resize:vertical;font:10px 'DM Mono',monospace;line-height:1.5}
+.database-form-foot{grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;gap:12px}
+.database-form-foot small{max-width:560px;color:#828c9f;font-size:9px;line-height:1.6}
+.database-connection-list{border-top:1px solid var(--line);margin-top:12px}
+.database-connection-row{display:flex;align-items:center;gap:10px;padding:12px 0;border-bottom:1px solid var(--line)}
+.database-connection-icon{width:31px;height:31px;flex:0 0 31px;display:grid;place-items:center;border-radius:9px;background:rgba(174,158,247,.12);color:#c2b7fa;font:10px 'DM Mono',monospace}
+.database-connection-copy{flex:1;min-width:0}
+.database-connection-copy strong,.database-connection-copy small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.database-connection-copy strong{font-size:10px;color:#e1e4ed}
+.database-connection-copy small{font-size:9px;color:#7f899c;margin-top:4px}
+.database-connection-row .soft-button,.database-connection-row .danger-outline{padding:7px 9px;font-size:9px}
+.compact-empty{padding:18px}
+.drive-search-panel{border-top:1px solid var(--line);margin-top:14px;padding-top:13px}
+.drive-search-form{display:flex;gap:8px;max-width:700px}
+.drive-search-form input{flex:1;min-width:0;border:1px solid var(--line2);border-radius:8px;background:#0b0e16;color:#e3e6ef;padding:10px;font-size:10px}
+.drive-file-list{margin-top:12px}
+.drive-file-row{display:flex;gap:11px;align-items:center;padding:11px 0;border-top:1px solid var(--line);text-decoration:none;color:#dbe0eb}
+.drive-file-icon{width:28px;height:28px;display:grid;place-items:center;border-radius:8px;background:rgba(174,158,247,.1);color:#c2b7fa}
+.drive-file-row span:nth-child(2){flex:1;min-width:0}
+.drive-file-row strong,.drive-file-row small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.drive-file-row strong{font-size:10px}
+.drive-file-row small{font-size:9px;color:#818b9e;margin-top:4px}
+.drive-file-row b{font-weight:400;color:#a99ce8}
+@media(max-width:760px){.database-form{grid-template-columns:1fr}.database-uri-field,.database-form-foot{grid-column:auto}.database-form-foot{align-items:stretch;flex-direction:column}.database-connection-row{flex-wrap:wrap}.database-connection-copy{min-width:calc(100% - 55px)}.database-connection-row .integration-status{margin-left:41px}.database-connection-row .soft-button{margin-left:auto}.drive-search-form{flex-direction:column}}

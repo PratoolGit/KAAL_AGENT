@@ -1,0 +1,20 @@
+{
+  "id": "/",
+  "name": "KAAL — Personal Intelligence",
+  "short_name": "KAAL",
+  "description": "Your persistent personal AI assistant.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#080a10",
+  "theme_color": "#080a10",
+  "orientation": "any",
+  "icons": [
+    {
+      "src": "/kaal-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

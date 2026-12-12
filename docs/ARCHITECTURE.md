@@ -8,7 +8,7 @@ KAAL is a hybrid personal-assistant platform. The cloud control plane owns ident
 
 ```text
 apps/web/                 React + Vite control panel
-services/api/             Fastify HTTP API, AI routing, memory, planning, Google + WhatsApp connectors
+services/api/             Fastify HTTP API, AI routing, memory, planning, Google + cloud database + WhatsApp connectors
 services/api/migrations/  PostgreSQL schema
 packages/contracts/       Shared task, memory, risk, and provider contracts
 packages/tool-engine/     Backend capability and approval policy
@@ -46,13 +46,23 @@ Planning is context-aware: KAAL searches the workspace's unexpired memories agai
 
 The planner persists a task and one or more ordered steps. Server-side risk rules are applied in addition to model-supplied risk. High-risk actions create pending approvals. Approval decisions must include the exact action hash returned by the server. If the stored proposal hash no longer matches the current step hash, the decision is rejected.
 
-This release executes a deliberately small allowlist of built-in tools: `memory.search`, `task.list`, `memory.save`, `gmail.search`, `gmail.create_draft`, `gmail.send`, `calendar.list_events`, and `calendar.create_event`. Read/search tools are read-only and idempotent; all writes require exact-action approval. Planner output is checked against Zod input schemas and unknown or unconnected tool IDs are rejected. The worker persists leases, step attempts, checkpoints, outputs, and event history. It supports pause/resume/cancel/retry controls, approval expiry, and recovery that only replays idempotent tools. Gmail and Calendar calls are fixed endpoint adapters, not generic URL execution. Browser automation, Windows actions, and broad outcome verification remain future milestones.
+This release executes a deliberately small allowlist of built-in tools: `memory.search`, `task.list`, `memory.save`, `gmail.search`, `gmail.create_draft`, `gmail.send`, `calendar.list_events`, `calendar.create_event`, and scoped `drive.search_files` when Google Drive access is granted. Read/search tools are read-only and idempotent; all writes require exact-action approval. Planner output is checked against Zod input schemas and unknown or unconnected tool IDs are rejected. The worker persists leases, step attempts, checkpoints, outputs, and event history. It supports pause/resume/cancel/retry controls, approval expiry, and recovery that only replays idempotent tools. Gmail and Calendar calls are fixed endpoint adapters, not generic URL execution. Browser automation, Windows actions, and broad outcome verification remain future milestones.
 
 ## Google Workspace integration
 
 Google Workspace is linked through server-side OAuth 2.0 authorization-code flow with PKCE S256, a random ten-minute state stored as a hash, offline access, consent, and OpenID Connect userinfo verification. The callback is public but state-bound and single-use. Google access and refresh tokens are encrypted at rest with AES-256-GCM; associated data binds each ciphertext to its workspace, Google account, and token purpose. A separate `KAAL_ENCRYPTION_KEY` is required and must be managed as a server secret. Access tokens refresh server-side and refresh-token rotation is stored. Disconnect attempts Google revocation and clears local ciphertext even if the remote revoke endpoint is unavailable.
 
-The connector layer exposes fixed Gmail and Calendar REST operations. Gmail search returns message headers/snippets; draft creation and send are separate approval-gated tools. Calendar event listing is read-only; event creation is approval-gated, uses the primary calendar, and does not add guests. No generic user-supplied URL is forwarded to Google.
+The connector layer exposes fixed Gmail, Calendar, and Drive REST operations. Gmail search returns message headers/snippets; draft creation and send are separate approval-gated tools. Calendar event listing is read-only; event creation is approval-gated, uses the primary calendar, and does not add guests. Drive search uses only the `drive.file` scope and returns metadata/links, not file content or a full-drive index. Existing Google connections must reauthorize to grant the Drive scope. No generic user-supplied URL is forwarded to Google.
+
+## Cloud database connections
+
+The Connections Hub keeps remote database credentials separate from the KAAL application database. The initial adapter catalogue includes MongoDB Atlas through the MongoDB Node driver and managed PostgreSQL-compatible endpoints (Supabase, Neon, Railway, Render, Amazon RDS for PostgreSQL, Azure Database for PostgreSQL, CockroachDB, Aiven, and a custom PostgreSQL endpoint).
+
+A connection URI is validated and tested with a bounded, read-only ping before storage. The encrypted URI uses AES-256-GCM with workspace- and connection-specific associated data and the server-side integration encryption key. List APIs return only connection IDs, provider names, display labels, host/database metadata, status, and test timestamps. Retest decrypts the secret only inside the API process; delete removes the saved ciphertext. Create/delete operations are audited.
+
+The current PostgreSQL adapter requires TLS and checks public DNS resolution to block local/private targets before connecting. MongoDB URLs are limited to Atlas SRV hosts. These protections do not replace deployment egress controls: production operators should restrict outbound network destinations and Atlas IP allowlists. Provider-specific IAM-only authentication, custom CA chains, and private VPC peering are not in this slice.
+
+A saved database connection is not an executable agent tool. This release does not enumerate schemas, collections, or data, and it does not execute arbitrary SQL, MongoDB filters, or writes. The owner-granted dataset permission system must be implemented before exposing query tools to the planner.
 
 ## Durable task execution
 

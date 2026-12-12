@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import Fastify, { type FastifyInstance } from "fastify";
 import cors from "@fastify/cors";
 import helmet from "@fastify/helmet";
@@ -14,11 +15,19 @@ import { createMemory, listMemories, searchMemories } from "./memory/service.js"
 import { extractInboundTextEvents, verifyMetaSignature } from "./whatsapp/signature.js";
 import { cancelTask, getTaskEvents, pauseTask, resumeTask, retryTask } from "./execution/engine.js";
 import { createGoogleAuthorizationUrl, completeGoogleOAuth, discardGoogleOAuthState, disconnectGoogle, getGoogleConnectionStatus, googleCallbackRedirect } from "./integrations/google/service.js";
+import { encryptSecret, decryptSecret } from "./integrations/google/crypto.js";
+import { CLOUD_DATABASE_PROVIDERS, probeCloudDatabaseConnection } from "./integrations/cloud-databases.js";
+import { searchGoogleDriveFiles } from "./integrations/google/drive.js";
 
 const ChatInput = z.object({ message: z.string().trim().min(1).max(12000), conversationId: z.string().uuid().optional(), providerId: z.string().max(80).optional() });
 const PlanInput = z.object({ objective: z.string().trim().min(5).max(6000), providerId: z.string().max(80).optional() });
 const MemoryInput = z.object({ category: z.enum(["profile", "conversational", "project", "task", "knowledge", "routine", "temporary"]), content: z.string().trim().min(1).max(12000), importance: z.number().int().min(1).max(5).default(3), expiresAt: z.string().datetime().nullable().optional() });
 const WhatsAppContactInput = z.object({ waId: z.string().regex(/^\+?[0-9]{8,15}$/), label: z.string().max(120).optional() });
+const CloudDatabaseConnectionInput = z.object({
+  providerId: z.enum(["mongodb_atlas", "supabase", "neon", "railway", "render", "aws_rds_postgres", "azure_postgres", "cockroachdb", "aiven_postgres", "postgresql_custom"]),
+  name: z.string().trim().min(1).max(100),
+  connectionString: z.string().trim().min(16).max(2048)
+}).strict();
 const ApprovalDecisionInput = z.object({ decision: z.enum(["approved", "rejected"]), actionHash: z.string().length(64) });
 const allowedDeviceCapabilities = new Set(["file.list", "file.read", "file.write", "browser.navigate", "browser.extract", "device.status", "app.launch"]);
 const PairingCreateInput = z.object({ capabilities: z.array(z.string()).max(20).default(["device.status"]) });
@@ -28,6 +37,10 @@ interface AppDependencies { config: AppConfig; db: Database }
 
 function errorResponse(code: string, message: string) {
   return { success: false, error: { code, message } };
+}
+
+function cloudConnectionAad(workspaceId: string, connectionId: string): string {
+  return `kaal:${workspaceId}:cloud-database:${connectionId}:uri:v1`;
 }
 
 async function getOrCreateConversation(db: Database, input: { workspaceId: string; userId: string; conversationId?: string; source?: string; externalThreadId?: string }) {
@@ -392,15 +405,119 @@ export function buildServer({ config, db }: AppDependencies): FastifyInstance {
 
     api.get("/integrations", async (request) => {
       const principal = requirePrincipal(request);
-      const google = await getGoogleConnectionStatus(db, config, principal.workspaceId, principal.userId);
+      const [google, databaseConnections] = await Promise.all([
+        getGoogleConnectionStatus(db, config, principal.workspaceId, principal.userId),
+        db`SELECT id, name, provider_id, host, database_name, status FROM cloud_database_connections WHERE workspace_id = ${principal.workspaceId}::uuid ORDER BY created_at DESC`
+      ]);
+      const providerNames = new Map(CLOUD_DATABASE_PROVIDERS.map(provider => [provider.id, provider.name]));
       return {
         success: true,
         data: [
-          { id: "google_workspace", name: "Google Workspace", type: "oauth", configured: google.configured, status: google.status, note: google.email ? `Connected as ${google.email}` : "Gmail and Calendar connector" },
+          { id: "google_workspace", name: "Google Workspace", type: "oauth", configured: google.configured, status: google.status, note: google.email ? `Connected as ${google.email}` : "Gmail, Calendar and scoped Drive connector" },
           { id: "whatsapp_business", name: "WhatsApp Business", type: "official", configured: Boolean(config.whatsapp.accessToken && config.whatsapp.phoneNumberId && config.whatsapp.appSecret), status: config.whatsapp.accessToken && config.whatsapp.phoneNumberId ? "configured" : "needs_configuration", note: "Meta Cloud API only; inbound webhook events are queued for the worker." },
+          ...databaseConnections.map((connection) => ({
+            id: `cloud_db:${connection.id}`, name: String(connection.name), type: "database",
+            configured: connection.status === "connected", status: String(connection.status),
+            note: `${providerNames.get(String(connection.provider_id)) ?? "Database"} · ${String(connection.host)} / ${String(connection.database_name)}`
+          })),
           ...config.providers.map((provider) => ({ id: `model:${provider.id}`, name: provider.name, type: "ai_provider", configured: Boolean(provider.apiKey), status: provider.apiKey ? "connected" : "needs_api_key", model: provider.model }))
         ]
       };
+    });
+
+    api.get("/connections/providers", async () => ({
+      success: true,
+      data: CLOUD_DATABASE_PROVIDERS.map(({ id, name, engine, hint, description }) => ({ id, name, engine, hint, description }))
+    }));
+
+    api.get("/connections", async (request) => {
+      const principal = requirePrincipal(request);
+      const rows = await db`
+        SELECT id, provider_id, name, engine, host, database_name, status, last_tested_at, created_at
+        FROM cloud_database_connections
+        WHERE workspace_id = ${principal.workspaceId}::uuid
+        ORDER BY created_at DESC
+      `;
+      return { success: true, data: rows };
+    });
+
+    api.post("/connections", async (request, reply) => {
+      const parsed = CloudDatabaseConnectionInput.safeParse(request.body);
+      if (!parsed.success) return reply.code(400).send(errorResponse("invalid_database_connection", "Choose a supported provider and enter a connection name and valid connection URI."));
+      const principal = requirePrincipal(request);
+      if (!config.google.encryptionKey) return reply.code(503).send(errorResponse("credential_vault_unavailable", "The KAAL integration encryption key is not configured. Run the KAAL setup wizard."));
+      let probe: { host: string; databaseName: string; engine: "mongodb" | "postgresql" };
+      try {
+        probe = await probeCloudDatabaseConnection(parsed.data.providerId, parsed.data.connectionString);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "Database connection verification failed.";
+        return reply.code(400).send(errorResponse("database_connection_failed", message));
+      }
+      const id = randomUUID();
+      const encrypted = encryptSecret(parsed.data.connectionString, config.google.encryptionKey, cloudConnectionAad(principal.workspaceId, id));
+      const [saved] = await db`
+        INSERT INTO cloud_database_connections (
+          id, workspace_id, user_id, provider_id, name, engine, host, database_name, secret_encrypted, status, last_tested_at
+        ) VALUES (
+          ${id}::uuid, ${principal.workspaceId}::uuid, ${principal.userId}::uuid,
+          ${parsed.data.providerId}, ${parsed.data.name}, ${probe.engine}, ${probe.host},
+          ${probe.databaseName}, ${encrypted}, 'connected', now()
+        )
+        RETURNING id, provider_id, name, engine, host, database_name, status, last_tested_at, created_at
+      `;
+      await db`INSERT INTO audit_events (workspace_id, actor_user_id, action, resource_type, resource_id)
+        VALUES (${principal.workspaceId}::uuid, ${principal.userId}::uuid, 'database_connection.created', 'cloud_database_connection', ${id})`;
+      return reply.code(201).send({ success: true, data: saved });
+    });
+
+    api.post("/connections/:id/test", async (request, reply) => {
+      const principal = requirePrincipal(request);
+      const parsedId = z.string().uuid().safeParse((request.params as { id: string }).id);
+      if (!parsedId.success) return reply.code(400).send(errorResponse("invalid_connection_id", "Connection identifier is invalid."));
+      const [connection] = await db`
+        SELECT id, provider_id, secret_encrypted
+        FROM cloud_database_connections
+        WHERE id = ${parsedId.data}::uuid AND workspace_id = ${principal.workspaceId}::uuid
+      `;
+      if (!connection) return reply.code(404).send(errorResponse("connection_not_found", "Database connection was not found."));
+      try {
+        if (!config.google.encryptionKey) throw new Error("Integration encryption key is not configured.");
+        const row = connection as { id: string; provider_id: string; secret_encrypted: string };
+        const uri = decryptSecret(row.secret_encrypted, config.google.encryptionKey, cloudConnectionAad(principal.workspaceId, row.id));
+        await probeCloudDatabaseConnection(row.provider_id, uri);
+        await db`UPDATE cloud_database_connections SET status = 'connected', last_tested_at = now(), last_error_code = NULL, updated_at = now() WHERE id = ${parsedId.data}::uuid`;
+        return { success: true, data: { connected: true, status: "connected" } };
+      } catch {
+        await db`UPDATE cloud_database_connections SET status = 'error', last_tested_at = now(), last_error_code = 'connection_test_failed', updated_at = now() WHERE id = ${parsedId.data}::uuid`;
+        return reply.code(502).send(errorResponse("connection_test_failed", "KAAL could not verify this database. Check provider status, credentials, and network access."));
+      }
+    });
+
+    api.delete("/connections/:id", async (request, reply) => {
+      const principal = requirePrincipal(request);
+      const parsedId = z.string().uuid().safeParse((request.params as { id: string }).id);
+      if (!parsedId.success) return reply.code(400).send(errorResponse("invalid_connection_id", "Connection identifier is invalid."));
+      const deleted = await db`DELETE FROM cloud_database_connections WHERE id = ${parsedId.data}::uuid AND workspace_id = ${principal.workspaceId}::uuid RETURNING id`;
+      if (!deleted.length) return reply.code(404).send(errorResponse("connection_not_found", "Database connection was not found."));
+      await db`INSERT INTO audit_events (workspace_id, actor_user_id, action, resource_type, resource_id)
+        VALUES (${principal.workspaceId}::uuid, ${principal.userId}::uuid, 'database_connection.deleted', 'cloud_database_connection', ${parsedId.data})`;
+      return { success: true, data: { disconnected: true } };
+    });
+
+    api.get("/google/drive/files", async (request, reply) => {
+      const principal = requirePrincipal(request);
+      const parsed = z.object({
+        q: z.string().trim().max(200).optional(),
+        pageSize: z.coerce.number().int().min(1).max(50).default(20)
+      }).safeParse(request.query);
+      if (!parsed.success) return reply.code(400).send(errorResponse("invalid_drive_search", "Drive search query or page size is invalid."));
+      try {
+        const data = await searchGoogleDriveFiles(db, config, principal.workspaceId, principal.userId, parsed.data.q ?? "", parsed.data.pageSize);
+        return { success: true, data };
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "Google Drive search failed.";
+        return reply.code(403).send(errorResponse("drive_unavailable", message));
+      }
     });
 
     api.get("/google/status", async (request) => {

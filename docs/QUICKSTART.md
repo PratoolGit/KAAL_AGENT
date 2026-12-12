@@ -4,6 +4,10 @@
 
 Requirements: Node.js 22.12 or newer. A separate PostgreSQL installation is not needed for the single-user local profile.
 
+On Windows, install Node.js once and double-click `Start-KAAL.bat`. It installs npm dependencies when needed, runs the quick setup on first launch, starts KAAL's local services, waits for their health endpoints, and opens the UI. Run `npm run quickstart` from a terminal for the same workflow.
+
+For a manual setup:
+
 ```bash
 npm install
 npm run setup
@@ -16,6 +20,8 @@ npm run dev:local
 4. The local launcher starts PGlite with persistent storage in `data/kaal`, runs the existing SQL migrations, then starts the API, worker, and Vite web app.
 5. Open `http://localhost:5173` and paste the API token printed by the setup wizard into the connection dialog.
 
+For a fast first run with one optional Groq-key prompt, use `npm run setup:quick`. The full `npm run setup` wizard remains available for multi-provider setup and custom endpoints.
+
 The launcher binds the embedded database to loopback only. The API and worker use a one-connection pool each in this profile. Stopping KAAL does not delete the database.
 
 ## Adding or changing AI providers
@@ -23,6 +29,14 @@ The launcher binds the embedded database to loopback only. The API and worker us
 Run `npm run setup` again. The wizard can retain the existing provider list or replace it, then add providers for automatic fallback. The quick-start Groq model defaults to `openai/gpt-oss-120b`; verify the model entitlement and rate limits for your own provider account. The model ID can be changed during setup.
 
 If no provider is configured, KAAL can still start and its control panel can be opened, but model-generated chat and task planning will return a provider configuration error until at least one working provider is configured.
+
+## Cloud database and Drive connections
+
+Open **Integrations** in KAAL. Database options include MongoDB Atlas and PostgreSQL-compatible services such as Supabase, Neon, Railway, Render, Amazon RDS, Azure Database for PostgreSQL, CockroachDB, Aiven, and a custom PostgreSQL endpoint. Paste a provider connection URI, name the connection, and select **Verify & connect**. KAAL runs a read-only connection check before storing the credential encrypted at rest. The UI never displays saved credentials.
+
+Google Drive is connected through the existing Google Workspace OAuth flow with the limited `drive.file` scope. Reconnect an existing Google account to grant this new permission. Drive search currently returns file metadata and links for items made available to the KAAL app; it does not download or index the entire Drive.
+
+Database connections are currently verified and stored only. No raw SQL, MongoDB query, writes, table browsing, or collection browsing are exposed to the agent. Explicit dataset/schema/collection grants and read/write approval policies are a later milestone. See [Connections Hub](CONNECTORS.md).
 
 ## Optional third-party integrations
 
