@@ -1,6 +1,6 @@
 # KAAL Implementation Status
 
-**Repository state:** foundation + Agent Execution Engine + Google Workspace connector milestone
+**Repository state:** foundation + Agent Execution Engine + Google Workspace + Advanced Agent Intelligence + frictionless local setup milestone
 **Release target:** KAAL Alpha
 **Status legend:** `IMPLEMENTED` means code exists; `VERIFIED` requires automated or documented test evidence; `PLANNED` means not yet implemented.
 
@@ -10,7 +10,7 @@
 |---|---|---|
 | Monorepo baseline | IMPLEMENTED | npm workspaces, TypeScript strict configuration, shared contracts |
 | API service | IMPLEMENTED | Fastify service, health/live and health/ready |
-| PostgreSQL | IMPLEMENTED | Initial relational schema and migration runner |
+| PostgreSQL | IMPLEMENTED | Initial relational schema and migration runner; regular PostgreSQL remains the production/multi-user path |\n| Local runtime | IMPLEMENTED | Persistent PGlite Socket local profile, migration-first launcher, and API/worker/web orchestration |\n| Setup wizard | IMPLEMENTED | Generates API/encryption keys and writes provider configuration to ignored server-side `.env` |
 | Single-owner auth | IMPLEMENTED | Server-side bearer-token gate; not production OAuth |
 | Chat | IMPLEMENTED | Persisted conversations/messages and model-generated response |
 | Model router | IMPLEMENTED | Configured compatible providers, JSON capability filtering, priority order, fallback |

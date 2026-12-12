@@ -8,10 +8,10 @@ const ProviderSchema = z.object({
   enabled: z.boolean().default(true)
 });
 export interface ProviderConfig extends z.infer<typeof ProviderSchema> { apiKey?: string; }
-function parseProviders(raw: string | undefined): ProviderConfig[] {
+function parseProviders(raw: string | undefined, env: NodeJS.ProcessEnv): ProviderConfig[] {
   if (!raw?.trim()) return [];
   return z.array(ProviderSchema).parse(JSON.parse(raw) as unknown).map(provider => {
-    const apiKey = process.env[provider.apiKeyEnv];
+    const apiKey = env[provider.apiKeyEnv];
     return { ...provider, ...(apiKey ? { apiKey } : {}) };
   });
 }
@@ -27,13 +27,18 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
   const nodeEnv = env.NODE_ENV ?? "development";
   const apiToken = env.KAAL_API_TOKEN ?? "";
   if (nodeEnv !== "test" && apiToken.length < 32) throw new Error("KAAL_API_TOKEN must contain at least 32 characters.");
+  const databasePoolMax = Number.parseInt(env.KAAL_DATABASE_POOL_MAX ?? "10", 10);
+  if (!Number.isInteger(databasePoolMax) || databasePoolMax < 1 || databasePoolMax > 50) {
+    throw new Error("KAAL_DATABASE_POOL_MAX must be an integer between 1 and 50.");
+  }
   return {
     nodeEnv, host: env.KAAL_API_HOST ?? "127.0.0.1", port: Number.parseInt(env.KAAL_API_PORT ?? "3001", 10),
     apiToken, ownerId: env.KAAL_OWNER_ID ?? "00000000-0000-4000-8000-000000000001",
     workspaceId: env.KAAL_WORKSPACE_ID ?? "00000000-0000-4000-8000-000000000002",
     ownerEmail: env.KAAL_OWNER_EMAIL ?? "owner@kaal.local", allowedOrigins: parseOrigins(env.KAAL_ALLOWED_ORIGINS),
-    databaseUrl: env.DATABASE_URL ?? "", routingMode: (env.KAAL_ROUTING_MODE ?? "auto") as "auto" | "manual" | "hybrid",
-    defaultProvider: env.KAAL_DEFAULT_PROVIDER ?? "", providers: parseProviders(env.KAAL_PROVIDERS_JSON),
+    databaseUrl: env.DATABASE_URL ?? "", databasePoolMax,
+    routingMode: (env.KAAL_ROUTING_MODE ?? "auto") as "auto" | "manual" | "hybrid",
+    defaultProvider: env.KAAL_DEFAULT_PROVIDER ?? "", providers: parseProviders(env.KAAL_PROVIDERS_JSON, env),
     maxModelTokens: Number.parseInt(env.KAAL_MAX_MODEL_TOKENS ?? "2048", 10),
     modelTimeoutMs: Number.parseInt(env.KAAL_MODEL_TIMEOUT_MS ?? "45000", 10),
     google: {

@@ -60,6 +60,14 @@ The task worker claims one eligible step using `FOR UPDATE SKIP LOCKED`, checks 
 
 Each running step has a lease and bounded attempt count. On worker startup, interrupted idempotent tools may be safely requeued if their attempt budget remains. Non-idempotent or exhausted steps are marked failed with an ambiguous-outcome code; they are not blindly repeated. Approval expiry blocks its step and pauses the task. This is durable task state and bounded tool execution, not yet a general-purpose external action engine.
 
+## Local all-in-one profile
+
+The repository provides a guided local profile for a single owner. `npm run setup` generates the API token and encryption key and writes provider credentials to the ignored server-side `services/api/.env` file. `npm run dev:local` launches a persistent PGlite database through the PGlite Socket PostgreSQL wire-protocol adapter, applies the existing SQL migrations, and starts the API, worker, and web UI together.
+
+The local database stores data under `data/kaal` and listens only on `127.0.0.1`. The API and worker use a one-connection pool each in this profile. No application table or connector is removed; the local profile uses the same migrations and service code. PGlite Socket documents that its multiplexing layer does not guarantee every normal multi-client PostgreSQL use case. Therefore this local convenience profile is not the recommended backing store for internet-facing or multi-user production deployments. Those deployments must continue to use a regular PostgreSQL server through `DATABASE_URL`.
+
+Provider API keys remain server-side. At least one AI provider key is needed for AI chat and planning. Google Workspace and WhatsApp Business still require their official external credentials, consent, and account setup; the wizard makes these optional until the owner chooses to enable them.
+
 ## Hybrid execution
 
 A pairing-code protocol has been added:

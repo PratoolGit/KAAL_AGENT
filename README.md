@@ -44,7 +44,7 @@ KAAL is a persistent personal AI assistant designed to understand objectives, pl
 - Node.js 22.12+
 - TypeScript
 - Fastify 5
-- PostgreSQL
+- PGlite for the local profile; PostgreSQL for hosted/multi-user deployments
 - React + Vite
 - Shared contracts and a backend permission policy package
 
@@ -52,61 +52,52 @@ Docker, Redis, and Ollama are not mandatory dependencies.
 
 ## Quick start
 
-### 1. Prerequisites
+KAAL includes a guided first-run setup and an all-in-one local profile. You do not need to install PostgreSQL just to run the personal/local version.
 
-Install Node.js 22.12 or newer and PostgreSQL 15 or newer. Create an empty database named `kaal` or update `DATABASE_URL` to an existing database. PostgreSQL must be reachable from the machine running the API.
-
-### 2. Install packages
+### 1. Install dependencies
 
 ```bash
 npm install
 ```
 
-### 3. Configure the API
+### 2. Run the setup wizard
 
-Copy `.env.example` to `services/api/.env`. Set:
-
-- `DATABASE_URL`
-- `KAAL_API_TOKEN` to a new random secret of at least 32 characters
-- One or more provider API keys (`GROQ_API_KEY`, `GEMINI_API_KEY`, `NVIDIA_API_KEY`, or your configured provider's key variable)
-- `KAAL_PROVIDERS_JSON` to the providers and models you actually have access to
-- To enable Google Workspace, create a Google OAuth Web application client, set `KAAL_GOOGLE_CLIENT_ID`, `KAAL_GOOGLE_CLIENT_SECRET`, and the exact `KAAL_GOOGLE_REDIRECT_URI`, and set `KAAL_ENCRYPTION_KEY` to a new 32-byte base64 key (`openssl rand -base64 32`)
-
-Example token generation in PowerShell:
-
-```powershell
-[Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(48))
+```bash
+npm run setup
 ```
 
-Do not commit `.env` or provider credentials.
+The wizard generates a strong KAAL API token and encryption key, then helps configure one or more OpenAI-compatible model providers. Groq is the recommended quick start; Gemini, NVIDIA NIM, and custom compatible endpoints are also supported. API keys are stored only in the server-side `services/api/.env` file, which is ignored by Git. The API token is shown at the end so you can connect the web UI.
 
-### 4. Apply the database migration
+You can skip provider setup and run the wizard again later, but AI chat and planning need at least one working provider API key.
+
+### 3. Start the complete local application
+
+```bash
+npm run dev:local
+```
+
+This single command starts a persistent embedded PostgreSQL-compatible database, applies migrations, and launches the API, task worker, and web UI. Open [http://localhost:5173](http://localhost:5173), paste the API token from the setup wizard, and start using KAAL.
+
+Local data is stored under `data/kaal`. The embedded database is bound to `127.0.0.1`; do not expose its database port to your network.
+
+### Production and multi-user deployments
+
+The embedded database is intended for the single-user local profile. For a hosted or multi-user deployment, keep using a regular PostgreSQL server: set `DATABASE_URL` in `services/api/.env`, run `npm run db:migrate`, then start the API, web app, and worker using the standard commands below. PGlite Socket documents that its connection multiplexer does not guarantee every normal multi-client PostgreSQL use case; the local mode does not replace production PostgreSQL.
+
+Google Workspace and WhatsApp Business remain optional official integrations. Their OAuth, business-account, consent, and provider credentials cannot be eliminated by a local setup wizard; configure them when you enable those services. See [Quick start and deployment profiles](docs/QUICKSTART.md) for complete setup and migration notes.
+
+### Standard service commands
+
+For an existing external PostgreSQL database, open separate terminals from the repository root:
 
 ```bash
 npm run db:migrate
-```
-
-The API creates the single-owner bootstrap workspace on startup. `KAAL_API_TOKEN` continues to authenticate the KAAL control panel; the separate Google OAuth flow connects Gmail/Calendar data and does not replace KAAL login or add multi-user accounts.
-
-### 5. Start KAAL
-
-Open separate terminals from the repository root:
-
-```bash
 npm run dev
-```
-
-```bash
 npm run dev:web
-```
-
-Open `http://localhost:5173`. The browser asks for the KAAL workspace API token. The token remains in session storage for the current browser session.
-
-Start the background worker in another terminal. It processes KAAL task steps and the WhatsApp Business inbox:
-
-```bash
 npm run dev:worker
 ```
+
+The API creates the single-owner bootstrap workspace on startup. `KAAL_API_TOKEN` continues to authenticate the KAAL control panel; Google Workspace OAuth connects Gmail/Calendar data and does not replace KAAL login or add multi-user accounts.
 
 ## AI provider configuration
 
@@ -119,7 +110,7 @@ npm run dev:worker
     "name": "Groq",
     "baseUrl": "https://api.groq.com/openai/v1",
     "apiKeyEnv": "GROQ_API_KEY",
-    "model": "llama-3.3-70b-versatile",
+    "model": "openai/gpt-oss-120b",
     "priority": 10,
     "capabilities": ["text", "json"]
   }
