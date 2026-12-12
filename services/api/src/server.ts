@@ -409,7 +409,7 @@ export function buildServer({ config, db }: AppDependencies): FastifyInstance {
         getGoogleConnectionStatus(db, config, principal.workspaceId, principal.userId),
         db`SELECT id, name, provider_id, host, database_name, status FROM cloud_database_connections WHERE workspace_id = ${principal.workspaceId}::uuid ORDER BY created_at DESC`
       ]);
-      const providerNames = new Map(CLOUD_DATABASE_PROVIDERS.map(provider => [provider.id, provider.name]));
+      const providerNames = new Map<string, string>(CLOUD_DATABASE_PROVIDERS.map(provider => [provider.id, provider.name]));
       return {
         success: true,
         data: [
