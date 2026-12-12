@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 
 type Page = "chat" | "tasks" | "approvals" | "memory" | "integrations" | "devices" | "settings";
@@ -159,6 +159,218 @@ function PageHeading({ eyebrow, title, subtitle, action }: { eyebrow: string; ti
   return <div className="page-heading"><div><div className="eyebrow">{eyebrow}</div><h1>{title}</h1><p>{subtitle}</p></div>{action ? <div className="heading-action">{action}</div> : null}</div>;
 }
 
+
+type VoicePhase = "idle" | "listening" | "thinking" | "speaking" | "transcribed" | "unsupported";
+type SpeechRecognitionResultLike = { isFinal: boolean; 0?: { transcript?: string } };
+type SpeechRecognitionEventLike = { resultIndex: number; results: ArrayLike<SpeechRecognitionResultLike> };
+type SpeechRecognitionLike = {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
+  onerror: ((event: { error: string }) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+  abort: () => void;
+};
+type SpeechRecognitionConstructor = new () => SpeechRecognitionLike;
+type SpeechWindow = Window & { SpeechRecognition?: SpeechRecognitionConstructor; webkitSpeechRecognition?: SpeechRecognitionConstructor };
+
+function useVoiceControls(onTranscript: (text: string, live: boolean) => void, notify: (message: string) => void) {
+  const [phase, setPhase] = useState<VoicePhase>("idle");
+  const [liveTalk, setLiveTalk] = useState(false);
+  const [interimTranscript, setInterimTranscript] = useState("");
+  const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
+  const [voiceName, setVoiceName] = useState("");
+  const [language, setLanguage] = useState("en-IN");
+  const [rate, setRate] = useState(1);
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const liveRef = useRef(false);
+  const phaseRef = useRef<VoicePhase>("idle");
+  const transcriptRef = useRef(onTranscript);
+  transcriptRef.current = onTranscript;
+
+  const setPhaseSafe = (next: VoicePhase) => {
+    phaseRef.current = next;
+    setPhase(next);
+  };
+  const recognitionSupported = typeof window !== "undefined" &&
+    Boolean((window as SpeechWindow).SpeechRecognition || (window as SpeechWindow).webkitSpeechRecognition);
+  const synthesisSupported = typeof window !== "undefined" && "speechSynthesis" in window;
+
+  useEffect(() => {
+    const savedLanguage = window.localStorage.getItem("kaal-voice-language");
+    const savedVoice = window.localStorage.getItem("kaal-voice-name");
+    const savedRate = Number(window.localStorage.getItem("kaal-voice-rate"));
+    if (savedLanguage) setLanguage(savedLanguage);
+    if (savedVoice) setVoiceName(savedVoice);
+    if (Number.isFinite(savedRate) && savedRate >= 0.7 && savedRate <= 1.4) setRate(savedRate);
+  }, []);
+
+  useEffect(() => {
+    window.localStorage.setItem("kaal-voice-language", language);
+    window.localStorage.setItem("kaal-voice-name", voiceName);
+    window.localStorage.setItem("kaal-voice-rate", String(rate));
+  }, [language, voiceName, rate]);
+
+  useEffect(() => {
+    if (!synthesisSupported) return;
+    const updateVoices = () => setVoices(window.speechSynthesis.getVoices());
+    updateVoices();
+    window.speechSynthesis.onvoiceschanged = updateVoices;
+    return () => { window.speechSynthesis.onvoiceschanged = null; };
+  }, [synthesisSupported]);
+
+  const startListening = useCallback((continuous: boolean) => {
+    const speechWindow = window as SpeechWindow;
+    const Recognition = speechWindow.SpeechRecognition ?? speechWindow.webkitSpeechRecognition;
+    if (!Recognition) {
+      setPhaseSafe("unsupported");
+      notify("Speech recognition is not available in this browser. You can still type and use voice playback.");
+      return;
+    }
+    if (recognitionRef.current) return;
+    const recognition = new Recognition();
+    recognition.lang = language;
+    recognition.continuous = continuous;
+    recognition.interimResults = true;
+    recognition.onresult = (event) => {
+      let finalText = "";
+      let interimText = "";
+      for (let index = event.resultIndex; index < event.results.length; index += 1) {
+        const item = event.results[index];
+        const text = item?.[0]?.transcript?.trim() ?? "";
+        if (item?.isFinal && text) finalText += (finalText ? " " : "") + text;
+        else if (text) interimText += (interimText ? " " : "") + text;
+      }
+      setInterimTranscript(interimText);
+      if (!finalText) return;
+      setInterimTranscript("");
+      if (liveRef.current) {
+        setPhaseSafe("thinking");
+        recognition.stop();
+        transcriptRef.current(finalText, true);
+      } else {
+        setPhaseSafe("transcribed");
+        recognition.stop();
+        transcriptRef.current(finalText, false);
+      }
+    };
+    recognition.onerror = (event) => {
+      if (event.error === "no-speech" && liveRef.current) {
+        setPhaseSafe("listening");
+        return;
+      }
+      if (event.error === "aborted") return;
+      if (event.error === "not-allowed" || event.error === "service-not-allowed") {
+        liveRef.current = false;
+        setLiveTalk(false);
+      }
+      setPhaseSafe("idle");
+      notify("Microphone or speech service error: " + event.error);
+    };
+    recognition.onend = () => {
+      if (recognitionRef.current === recognition) recognitionRef.current = null;
+      if (liveRef.current && phaseRef.current === "listening") {
+        window.setTimeout(() => {
+          if (liveRef.current && phaseRef.current === "listening" && !recognitionRef.current) startListening(true);
+        }, 300);
+      } else if (phaseRef.current === "listening" || phaseRef.current === "transcribed") {
+        setPhaseSafe("idle");
+      }
+    };
+    recognitionRef.current = recognition;
+    setInterimTranscript("");
+    setPhaseSafe("listening");
+    try {
+      recognition.start();
+    } catch (error) {
+      recognitionRef.current = null;
+      setPhaseSafe("idle");
+      notify(error instanceof Error ? error.message : "Unable to start speech recognition.");
+    }
+  }, [language, notify]);
+
+  const startLive = useCallback(() => {
+    if (!recognitionSupported) {
+      setPhaseSafe("unsupported");
+      notify("Live speech recognition is not supported by this browser.");
+      return;
+    }
+    if (liveRef.current) return;
+    liveRef.current = true;
+    setLiveTalk(true);
+    startListening(true);
+  }, [recognitionSupported, notify, startListening]);
+
+  const stopLive = useCallback(() => {
+    liveRef.current = false;
+    setLiveTalk(false);
+    recognitionRef.current?.abort();
+    recognitionRef.current = null;
+    if (synthesisSupported) window.speechSynthesis.cancel();
+    setInterimTranscript("");
+    setPhaseSafe("idle");
+  }, [synthesisSupported]);
+
+  const startPushToTalk = useCallback(() => {
+    if (liveRef.current) return;
+    if (phaseRef.current === "listening") {
+      recognitionRef.current?.stop();
+      recognitionRef.current = null;
+      setPhaseSafe("idle");
+      setInterimTranscript("");
+      return;
+    }
+    if (!recognitionSupported) {
+      setPhaseSafe("unsupported");
+      notify("Speech recognition is not supported by this browser.");
+      return;
+    }
+    startListening(false);
+  }, [recognitionSupported, notify, startListening]);
+
+  const resume = useCallback(() => {
+    if (liveRef.current && !recognitionRef.current && phaseRef.current !== "speaking") startListening(true);
+  }, [startListening]);
+
+  const speak = useCallback((text: string, resumeAfter = false) => {
+    if (!synthesisSupported) {
+      notify("Text-to-speech is not available in this browser.");
+      return false;
+    }
+    const cleanText = text.trim();
+    if (!cleanText) return false;
+    window.speechSynthesis.cancel();
+    const utterance = new SpeechSynthesisUtterance(cleanText);
+    const selectedVoice = voices.find((voice) => voice.name === voiceName) ??
+      voices.find((voice) => voice.lang.toLowerCase() === language.toLowerCase()) ??
+      voices.find((voice) => voice.lang.toLowerCase().startsWith(language.slice(0, 2).toLowerCase()));
+    if (selectedVoice) utterance.voice = selectedVoice;
+    utterance.lang = selectedVoice?.lang ?? language;
+    utterance.rate = rate;
+    utterance.onstart = () => setPhaseSafe("speaking");
+    utterance.onend = () => {
+      if (liveRef.current && resumeAfter) startListening(true);
+      else if (!liveRef.current) setPhaseSafe("idle");
+    };
+    utterance.onerror = () => {
+      if (liveRef.current && resumeAfter) startListening(true);
+      else if (!liveRef.current) setPhaseSafe("idle");
+    };
+    window.speechSynthesis.speak(utterance);
+    return true;
+  }, [synthesisSupported, voices, voiceName, language, rate, notify, startListening]);
+
+  return {
+    phase, liveTalk, interimTranscript, voices, voiceName, setVoiceName, language, setLanguage, rate, setRate,
+    recognitionSupported, synthesisSupported, startLive, stopLive, startPushToTalk, speak, resume,
+    isLive: () => liveRef.current
+  };
+}
+
+
 function ChatPage({ api, connected, busy, setBusy, notify }: { api: ReturnType<typeof useKaalApi>; connected: boolean; busy: boolean; setBusy: (v: boolean) => void; notify: (v: string) => void }) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [conversationId, setConversationId] = useState("");
@@ -167,26 +379,63 @@ function ChatPage({ api, connected, busy, setBusy, notify }: { api: ReturnType<t
   const [providerName, setProviderName] = useState("Automatic model selection");
   const [history, setHistory] = useState<Array<{ id: string; title: string }>>([]);
   const [showHistory, setShowHistory] = useState(false);
+  const [autoSpeak, setAutoSpeak] = useState(false);
+  const submitInFlightRef = useRef(false);
+  const submitMessageRef = useRef<(content: string, fromLiveTalk: boolean) => Promise<void>>(async () => undefined);
+  const voice = useVoiceControls((text, live) => {
+    if (live) {
+      void submitMessageRef.current(text, true);
+    } else {
+      setDraft((current) => current.trim() ? current.trimEnd() + " " + text : text);
+      notify("Voice captured. Review the transcript and press send.");
+    }
+  }, notify);
 
-  const send = async (event?: FormEvent) => {
-    event?.preventDefault();
-    const content = draft.trim();
-    if (!content || !connected || busy) return;
+  useEffect(() => {
+    setAutoSpeak(window.localStorage.getItem("kaal-auto-speak") === "true");
+  }, []);
+  useEffect(() => {
+    window.localStorage.setItem("kaal-auto-speak", String(autoSpeak));
+  }, [autoSpeak]);
+
+  const submitMessage = async (rawContent: string, fromLiveTalk = false) => {
+    const content = rawContent.trim();
+    if (!content || !connected || busy || submitInFlightRef.current) return;
+    submitInFlightRef.current = true;
     setDraft("");
     setMessages((current) => [...current, { role: "user", content }]);
     setBusy(true);
+    let assistantReply = "";
     try {
       const result = await api<{ conversationId: string; message: string; provider: { id: string; name: string; model: string; fallbackUsed: boolean }; memoryContextUsed: number }>("/chat", {
         method: "POST", body: JSON.stringify({ message: content, ...(conversationId ? { conversationId } : {}), ...(provider ? { providerId: provider } : {}) })
       });
+      assistantReply = result.message;
       setConversationId(result.conversationId);
-      setProviderName(`${result.provider.name} · ${result.provider.model}${result.provider.fallbackUsed ? " · fallback" : ""}`);
+      setProviderName(result.provider.name + " · " + result.provider.model + (result.provider.fallbackUsed ? " · fallback" : ""));
       setMessages((current) => [...current, { role: "assistant", content: result.message }]);
     } catch (error) {
       const message = error instanceof Error ? error.message : "Something went wrong";
-      setMessages((current) => [...current, { role: "assistant", content: `I couldn't complete that response. ${message}` }]);
+      setMessages((current) => [...current, { role: "assistant", content: "I couldn't complete that response. " + message }]);
       notify(message);
-    } finally { setBusy(false); }
+    } finally {
+      setBusy(false);
+      submitInFlightRef.current = false;
+      if (fromLiveTalk) {
+        if (voice.isLive()) {
+          const spoken = voice.speak(assistantReply || "I couldn't complete that request. Please try again.", true);
+          if (!spoken) voice.resume();
+        }
+      } else if (autoSpeak && assistantReply) {
+        voice.speak(assistantReply, false);
+      }
+    }
+  };
+  submitMessageRef.current = submitMessage;
+
+  const send = async (event?: FormEvent) => {
+    event?.preventDefault();
+    await submitMessage(draft, false);
   };
 
   const loadHistory = async () => {
@@ -199,17 +448,24 @@ function ChatPage({ api, connected, busy, setBusy, notify }: { api: ReturnType<t
 
   const openConversation = async (id: string) => {
     try {
-      const rows = await api<Array<{ role: string; content: string }>>(`/conversations/${id}/messages`);
+      voice.stopLive();
+      const rows = await api<Array<{ role: string; content: string }>>("/conversations/" + id + "/messages");
       setConversationId(id);
       setMessages(rows.filter((row) => row.role === "user" || row.role === "assistant").map((row) => ({ role: row.role as "user" | "assistant", content: row.content })));
       setShowHistory(false);
     } catch (error) { notify(error instanceof Error ? error.message : "Unable to open conversation"); }
   };
 
+  const phaseLabel = voice.phase === "listening" ? "Listening" :
+    voice.phase === "thinking" ? "Processing your words" :
+    voice.phase === "speaking" ? "KAAL is speaking" :
+    voice.phase === "transcribed" ? "Transcript captured" :
+    voice.phase === "unsupported" ? "Voice unavailable" : "Ready when you are";
+
   return <div className="page-content chat-layout">
     <div className="chat-heading-row">
       <PageHeading eyebrow="YOUR ASSISTANT" title="Good evening." subtitle="What would you like to get done?" />
-      <button className="soft-button" onClick={() => { setMessages([]); setConversationId(""); setProviderName("Automatic model selection"); }}>＋ New conversation</button>
+      <button className="soft-button" onClick={() => { voice.stopLive(); setMessages([]); setConversationId(""); setProviderName("Automatic model selection"); }}>＋ New conversation</button>
     </div>
     <div className="chat-workspace">
       <section className="chat-panel">
@@ -218,6 +474,12 @@ function ChatPage({ api, connected, busy, setBusy, notify }: { api: ReturnType<t
           <div className="welcome-kicker">YOUR PERSONAL ASSISTANT</div>
           <h2>I'm here. What's<br /><em>on your mind?</em></h2>
           <p>Think out loud, give me a goal, or hand me a task.<br />We'll work it out together.</p>
+          <div className="welcome-voice-actions">
+            <button className="welcome-live-button" onClick={voice.liveTalk ? voice.stopLive : voice.startLive} disabled={!connected}>
+              <span>{voice.liveTalk ? "Ⅱ" : "◉"}</span>{voice.liveTalk ? "End live conversation" : "Start a live conversation"}
+            </button>
+            <span>{voice.recognitionSupported ? "Speak naturally. KAAL will listen and reply aloud." : "Live voice input is not available in this browser."}</span>
+          </div>
           <div className="suggestion-grid">
             {[
               ["Plan something", "Help me break a goal into clear steps."],
@@ -227,18 +489,44 @@ function ChatPage({ api, connected, busy, setBusy, notify }: { api: ReturnType<t
             ].map(([label, text]) => <button className="suggestion-card" key={label} onClick={() => setDraft(text ?? "")}><strong>{label}</strong><span>{text}</span><b>↗</b></button>)}
           </div>
         </div> : <div className="message-list">
-          {messages.map((message, index) => <div className={`message-row ${message.role}`} key={`${index}-${message.content.slice(0, 12)}`}>
+          {messages.map((message, index) => <div className={"message-row " + message.role} key={index + "-" + message.content.slice(0, 12)}>
             <div className="message-avatar">{message.role === "assistant" ? "Κ" : "P"}</div>
-            <div className="message-content"><div className="message-meta">{message.role === "assistant" ? "KAAL" : "YOU"}</div><div className="message-text">{message.content}</div></div>
+            <div className="message-content">
+              <div className="message-meta"><span>{message.role === "assistant" ? "KAAL" : "YOU"}</span>{message.role === "assistant" && voice.synthesisSupported ? <button type="button" className="message-speak" onClick={() => voice.speak(message.content, false)} title="Read this response aloud">▶ Listen</button> : null}</div>
+              <div className="message-text">{message.content}</div>
+            </div>
           </div>)}
           {busy ? <div className="thinking"><span /><span /><span /> <small>KAAL is thinking</small></div> : null}
         </div>}
         <form className="composer" onSubmit={send}>
           <textarea value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void send(); } }} placeholder={connected ? "Message KAAL…" : "Connect to KAAL to start chatting…"} disabled={!connected || busy} rows={2} />
-          <div className="composer-bottom"><div className="composer-tools"><button type="button" title="Conversation history" onClick={() => void loadHistory()}>◷ <span>History</span></button><button type="button" title="Attach files" disabled>＋ <span>Attach soon</span></button></div><div className="composer-send"><span className="provider-label">{providerName}</span><button type="submit" className="send-button" disabled={!connected || busy || !draft.trim()}>↑</button></div></div>
+          <div className="composer-bottom">
+            <div className="composer-tools">
+              <button type="button" title="Conversation history" onClick={() => void loadHistory()}>◷ <span>History</span></button>
+              <button type="button" className={voice.phase === "listening" && !voice.liveTalk ? "mic-button active" : "mic-button"} title="Speak to add a transcript to the message box" onClick={voice.startPushToTalk} disabled={!connected || busy || voice.liveTalk} aria-pressed={voice.phase === "listening" && !voice.liveTalk}>◉ <span>{voice.phase === "listening" && !voice.liveTalk ? "Listening…" : "Voice input"}</span></button>
+            </div>
+            <div className="composer-send"><span className="provider-label">{providerName}</span><button type="submit" className="send-button" disabled={!connected || busy || !draft.trim()}>↑</button></div>
+          </div>
         </form>
       </section>
       <aside className="chat-aside">
+        <div className={voice.liveTalk ? "voice-card is-live" : "voice-card"}>
+          <div className="voice-card-head"><div><div className="voice-eyebrow">VOICE INTERFACE</div><div className="aside-title">Talk to KAAL</div></div><span className={voice.liveTalk ? "voice-state live" : "voice-state"}>{voice.liveTalk ? "LIVE" : "READY"}</span></div>
+          <div className="voice-orb-wrap"><div className={voice.phase === "listening" || voice.phase === "speaking" ? "voice-orb active" : "voice-orb"}><span>Κ</span></div></div>
+          <div className="voice-phase-label">{phaseLabel}</div>
+          {voice.interimTranscript ? <div className="voice-transcript">{voice.interimTranscript}</div> : null}
+          <button className={voice.liveTalk ? "voice-live-toggle stop" : "voice-live-toggle"} onClick={voice.liveTalk ? voice.stopLive : voice.startLive} disabled={!connected}>
+            {voice.liveTalk ? "End live talk" : "Start live talk"}
+          </button>
+          <div className="voice-settings">
+            <label><span>Speech language</span><select value={voice.language} onChange={(e) => voice.setLanguage(e.target.value)}><option value="en-IN">English · India</option><option value="hi-IN">Hindi · India</option><option value="en-US">English · US</option><option value="en-GB">English · UK</option></select></label>
+            <label><span>System voice</span><select value={voice.voiceName} onChange={(e) => voice.setVoiceName(e.target.value)}><option value="">Automatic voice</option>{voice.voices.map((item) => <option key={item.name + item.lang} value={item.name}>{item.name} · {item.lang}</option>)}</select></label>
+            <label className="voice-rate-label"><span>Speaking speed <b>{voice.rate.toFixed(2)}×</b></span><input type="range" min="0.7" max="1.4" step="0.05" value={voice.rate} onChange={(e) => voice.setRate(Number(e.target.value))} /></label>
+            <label className="voice-auto-toggle"><input type="checkbox" checked={autoSpeak} onChange={(e) => setAutoSpeak(e.target.checked)} /><span>Read text replies aloud automatically</span></label>
+            <button type="button" className="voice-test" onClick={() => voice.speak("Hello. I'm KAAL, your personal assistant. How can I help?", false)} disabled={!voice.synthesisSupported}>▶ Test voice</button>
+          </div>
+          <p className="voice-footnote">{voice.recognitionSupported ? "Speech input uses your browser's speech service. Microphone access starts only when you activate voice." : "This browser does not expose speech recognition. Text chat and system voice playback remain available."} Replies are spoken using installed system voices.</p>
+        </div>
         <div className="aside-card assistant-card"><div className="aside-card-head"><span>✳</span><i className="status-led online" /></div><div className="aside-title">KAAL is ready</div><p>Your personal intelligence, available across your workspace.</p><div className="aside-divider" /><div className="capability-row"><span>Long-term memory</span><b className="cap-on">ACTIVE</b></div><div className="capability-row"><span>Automatic model routing</span><b className="cap-on">ACTIVE</b></div><div className="capability-row"><span>Computer access</span><b className="cap-soon">PAIRING</b></div><div className="capability-row"><span>WhatsApp Business</span><b className="cap-soon">SETUP</b></div></div>
         <div className="aside-card"><div className="aside-title">A little more context.</div><p>KAAL can use the memories you save to make future conversations more relevant. You're always in control.</p><button className="text-link" onClick={() => window.dispatchEvent(new CustomEvent("kaal:navigate", { detail: "memory" }))}>Manage memory <span>↗</span></button></div>
       </aside>
@@ -246,7 +534,6 @@ function ChatPage({ api, connected, busy, setBusy, notify }: { api: ReturnType<t
     {showHistory ? <div className="inline-drawer"><div className="drawer-head"><strong>Recent conversations</strong><button onClick={() => setShowHistory(false)}>×</button></div>{history.length ? history.map((item) => <button className="history-item" key={item.id} onClick={() => void openConversation(item.id)}>{item.title}<span>↗</span></button>) : <p className="muted">No conversations yet.</p>}</div> : null}
   </div>;
 }
-
 function TasksPage({ api, connected, busy, setBusy, notify }: { api: ReturnType<typeof useKaalApi>; connected: boolean; busy: boolean; setBusy: (v: boolean) => void; notify: (v: string) => void }) {
   const [objective, setObjective] = useState("");
   const [tasks, setTasks] = useState<Task[]>([]);
