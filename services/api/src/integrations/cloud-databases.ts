@@ -98,7 +98,13 @@ export function parseCloudDatabaseUri(providerId: string, connectionString: stri
     }
   }
 
-  const databaseName = decodeURIComponent(parsed.pathname.replace(/^\/+/, "")) || "default";
+  let databaseName: string;
+  try {
+    databaseName = decodeURIComponent(parsed.pathname.replace(/^\/+/, "")) || "default";
+  } catch {
+    throw new Error("The database name contains invalid URI encoding.");
+  }
+  if (databaseName.length > 128) throw new Error("The database name is too long.");
   return { host: parsed.hostname, databaseName, uri: connectionString.trim() };
 }
 

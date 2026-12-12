@@ -316,6 +316,7 @@ function IntegrationsPage({ api, connected, notify }: { api: ReturnType<typeof u
   const [databaseProvider, setDatabaseProvider] = useState("mongodb_atlas");
   const [databaseName, setDatabaseName] = useState("");
   const [connectionString, setConnectionString] = useState("");
+  const [revealDatabaseUri, setRevealDatabaseUri] = useState(false);
   const [databaseBusy, setDatabaseBusy] = useState(false);
   const [driveQuery, setDriveQuery] = useState("");
   const [driveFiles, setDriveFiles] = useState<DriveFile[]>([]);
@@ -376,7 +377,7 @@ function IntegrationsPage({ api, connected, notify }: { api: ReturnType<typeof u
       await api("/connections", { method: "POST", body: JSON.stringify({
         providerId: databaseProvider, name: databaseName.trim(), connectionString: connectionString.trim()
       }) });
-      setDatabaseName(""); setConnectionString("");
+      setDatabaseName(""); setConnectionString(""); setRevealDatabaseUri(false);
       notify("Database connection verified and encrypted in KAAL's credential vault.");
       await refresh();
     } catch (error) { notify(error instanceof Error ? error.message : "Could not connect this database"); }
@@ -419,7 +420,7 @@ function IntegrationsPage({ api, connected, notify }: { api: ReturnType<typeof u
       <form className="database-form" onSubmit={addDatabaseConnection}>
         <label>Provider<select value={databaseProvider} onChange={e => setDatabaseProvider(e.target.value)}>{providers.map(provider => <option key={provider.id} value={provider.id}>{provider.name}</option>)}</select></label>
         <label>Connection name<input value={databaseName} onChange={e => setDatabaseName(e.target.value)} placeholder="e.g. Main app database" required maxLength={100} /></label>
-        <label className="database-uri-field">Connection URI<textarea value={connectionString} onChange={e => setConnectionString(e.target.value)} placeholder={selectedProvider?.hint ?? "Paste your database connection URI"} rows={3} autoComplete="off" spellCheck={false} required /></label>
+        <label className="database-uri-field">Connection URI<div className="database-uri-control"><input type={revealDatabaseUri ? "text" : "password"} value={connectionString} onChange={e => setConnectionString(e.target.value)} placeholder={selectedProvider?.hint ?? "Paste your database connection URI"} autoComplete="off" spellCheck={false} required /><button className="uri-visibility-toggle" type="button" onClick={() => setRevealDatabaseUri(value => !value)}>{revealDatabaseUri ? "Hide" : "Show"}</button></div></label>
         <div className="database-form-foot"><small>{selectedProvider?.description ?? "The connection is verified before it is saved."} Test uses a read-only ping only.</small><button className="primary-button" type="submit" disabled={!connected || databaseBusy || !databaseName.trim() || !connectionString.trim()}>{databaseBusy ? "Verifying…" : "Verify & connect ↗"}</button></div>
       </form>
       <div className="database-connection-list">

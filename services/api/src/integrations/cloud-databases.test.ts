@@ -57,5 +57,9 @@ describe("cloud database connection catalog and URI validation", () => {
       "postgresql_custom",
       "mysql://user:password@db.example.com/app"
     )).toThrow(/PostgreSQL/);
+    expect(() => parseCloudDatabaseUri(
+      "postgresql_custom",
+      "postgresql://user:password@db.example.com/bad%2"
+    )).toThrow(/invalid URI encoding/);
   });
 });

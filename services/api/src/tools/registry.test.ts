@@ -4,8 +4,8 @@ import { getTool, listToolDescriptions, listTools } from "./registry.js";
 describe("KAAL built-in and Google tool registry", () => {
   it("registers read-only and side-effecting tools separately", () => {
     expect(listTools().map(tool => tool.id).sort()).toEqual([
-      "calendar.create_event", "calendar.list_events", "gmail.create_draft", "gmail.search",
-      "drive.search_files", "gmail.send", "memory.save", "memory.search", "task.list"
+      "calendar.create_event", "calendar.list_events", "drive.search_files", "gmail.create_draft",
+      "gmail.search", "gmail.send", "memory.save", "memory.search", "task.list"
     ]);
   });
   it("requires approval for drafts, email sending and calendar writes", () => {

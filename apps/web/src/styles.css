@@ -49,3 +49,7 @@
 .drive-file-row small{font-size:9px;color:#818b9e;margin-top:4px}
 .drive-file-row b{font-weight:400;color:#a99ce8}
 @media(max-width:760px){.database-form{grid-template-columns:1fr}.database-uri-field,.database-form-foot{grid-column:auto}.database-form-foot{align-items:stretch;flex-direction:column}.database-connection-row{flex-wrap:wrap}.database-connection-copy{min-width:calc(100% - 55px)}.database-connection-row .integration-status{margin-left:41px}.database-connection-row .soft-button{margin-left:auto}.drive-search-form{flex-direction:column}}
+
+.database-uri-control{display:flex;align-items:center;gap:7px}
+.database-uri-control input{flex:1;min-width:0}
+.uri-visibility-toggle{height:36px;padding:0 12px;border:1px solid var(--line2);border-radius:8px;background:rgba(174,158,247,.08);color:#c7bdf7;font:9px 'DM Mono',monospace;cursor:pointer}
