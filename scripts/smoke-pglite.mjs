@@ -4,7 +4,7 @@ import { PGlite } from "@electric-sql/pglite";
 
 const root = process.cwd();
 const database = await PGlite.create();
-const migrations = ["001_initial", "002_execution_engine", "003_google_oauth", "004_cloud_connections"];
+const migrations = ["001_initial", "002_execution_engine", "003_google_oauth", "004_cloud_connections", "005_database_dataset_grants"];
 
 try {
   await database.exec("CREATE TABLE IF NOT EXISTS schema_migrations (version text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now());");

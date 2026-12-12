@@ -1,4 +1,4 @@
-import { lookup } from "node:dns/promises";
+import { lookup, resolveSrv } from "node:dns/promises";
 import { isIP } from "node:net";
 import { MongoClient } from "mongodb";
 import postgres from "postgres";
@@ -40,17 +40,32 @@ function isPublicAddress(address: string): boolean {
     );
   }
   if (family === 6) {
+    if (normalized.startsWith("::ffff:")) {
+      const mapped = normalized.slice("::ffff:".length);
+      if (isIP(mapped) === 4) return isPublicAddress(mapped);
+      const groups = mapped.split(":");
+      if (groups.length === 2 && groups.every(group => /^[0-9a-f]{1,4}$/.test(group))) {
+        const high = Number.parseInt(groups[0]!, 16);
+        const low = Number.parseInt(groups[1]!, 16);
+        return isPublicAddress([
+          String(high >> 8), String(high & 255), String(low >> 8), String(low & 255)
+        ].join("."));
+      }
+      return false;
+    }
     return !(
       normalized === "::" || normalized === "::1" ||
+      normalized === "0:0:0:0:0:0:0:0" || normalized === "0:0:0:0:0:0:0:1" ||
       normalized.startsWith("fc") || normalized.startsWith("fd") ||
       /^fe[89ab]/.test(normalized) || normalized.startsWith("ff") ||
-      normalized.startsWith("2001:db8:")
+      normalized.startsWith("2001:db8:") || normalized.startsWith("2002:") ||
+      normalized.startsWith("2001:0000:") || normalized.startsWith("64:ff9b:")
     );
   }
   return false;
 }
 
-async function assertPublicHostname(hostname: string): Promise<string> {
+export async function assertPublicDatabaseHost(hostname: string): Promise<string> {
   if (!hostname || hostname === "localhost" || hostname.endsWith(".localhost") ||
       hostname.endsWith(".local") || hostname.endsWith(".internal") || isIP(hostname)) {
     throw new Error("Database hosts must be public DNS names, not local or private addresses.");
@@ -108,6 +123,23 @@ export function parseCloudDatabaseUri(providerId: string, connectionString: stri
   return { host: parsed.hostname, databaseName, uri: connectionString.trim() };
 }
 
+export async function assertMongoAtlasPublicDns(hostname: string): Promise<void> {
+  await assertPublicDatabaseHost(hostname);
+  let records: Awaited<ReturnType<typeof resolveSrv>>;
+  try {
+    records = await resolveSrv(`_mongodb._tcp.${hostname}`);
+  } catch {
+    throw new Error("MongoDB Atlas SRV records could not be resolved.");
+  }
+  if (!records.length || records.length > 20) throw new Error("MongoDB Atlas SRV record set is invalid.");
+  for (const record of records) {
+    if (!record.name.toLowerCase().endsWith(".mongodb.net")) {
+      throw new Error("MongoDB Atlas SRV record points outside mongodb.net.");
+    }
+    await assertPublicDatabaseHost(record.name);
+  }
+}
+
 export async function probeCloudDatabaseConnection(
   providerId: string,
   connectionString: string
@@ -118,12 +150,16 @@ export async function probeCloudDatabaseConnection(
 
   try {
     if (provider.engine === "mongodb") {
+      await assertMongoAtlasPublicDns(parsed.host);
       const client = new MongoClient(parsed.uri, {
         appName: "KAAL",
         serverSelectionTimeoutMS: 8000,
         connectTimeoutMS: 7000,
         maxPoolSize: 1,
         minPoolSize: 0,
+        tls: true,
+        tlsInsecure: false,
+        tlsAllowInvalidCertificates: false,
         srvHostValidator: (host) => host.toLowerCase().endsWith(".mongodb.net")
       });
       try {
@@ -133,7 +169,7 @@ export async function probeCloudDatabaseConnection(
         await client.close().catch(() => undefined);
       }
     } else {
-      const resolvedAddress = await assertPublicHostname(parsed.host);
+      const resolvedAddress = await assertPublicDatabaseHost(parsed.host);
       const sql = postgres(parsed.uri, {
         host: resolvedAddress,
         max: 1,

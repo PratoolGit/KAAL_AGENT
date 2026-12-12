@@ -102,3 +102,18 @@ The webhook supports Meta's official verification challenge and HMAC signature v
 - Cloud browser workers must be isolated by workspace and task.
 - Local device credentials are revocable and separate from workspace API tokens.
 - Community plugins must eventually run in a restricted sandbox and receive brokered, scoped capabilities only.
+
+
+## Database Explorer and delegated read-only data
+
+Remote databases are connected independently from KAAL's own application database. The Connections page can inspect at most 200 table/view or collection names per connection. Discovery is metadata-only. A dataset becomes available to the planner only after the owner explicitly grants a read-only permission for that table or collection.
+
+Grant rows are scoped to the connection, workspace, and owner. Revoking the grant removes it immediately from the list of available dataset tools. Every agent preview receives a grant ID rather than a SQL statement or MongoDB filter. At execution time the backend rechecks the grant and the current connection state before decrypting the connection URI. PostgreSQL previews quote identifiers taken from the live information schema and issue a bounded `SELECT * ... LIMIT`; MongoDB previews use an empty read-only filter and a bounded `.limit()`. Result rows, field counts, text length, and byte values are capped/normalized before they reach the planner or UI. No write operation or arbitrary query language is exposed.
+
+## Native Windows desktop runtime
+
+The Tauri 2 desktop shell is packaged as an NSIS setup executable. A Windows preparation script stages a Node.js executable, production runtime dependencies, the built API and worker, migrations, built web assets, and PGlite Socket. The installer therefore does not rely on a globally installed Node.js, a local repository checkout, Docker, or a separate PostgreSQL service.
+
+On first launch the Rust shell generates the local workspace token and AES-256-GCM encryption key and stores them under the current user's Tauri app-data directory. The bundled Node process starts the PGlite Socket database on loopback, verifies it with a PostgreSQL query, applies migrations, starts the API and task worker, and serves the built frontend on loopback. The shell obtains the initial API token through a Tauri command. The application settings can add Groq, Gemini, NVIDIA NIM, or an HTTPS OpenAI-compatible endpoint; credentials are written to the app-data configuration file and the local service process tree is restarted. The desktop process supervises and stops the child runtime tree when it exits.
+
+The GitHub Actions workflow builds the installer on a Windows runner. Authenticode signing is enabled only when the publisher supplies a private-key PFX and password as repository Actions secrets. The workflow imports the certificate, configures Tauri with its thumbprint, then validates both the Authenticode signature and the expected publisher name before uploading the artifact. Without those secrets the build is explicitly an unsigned preview. A valid signature does not guarantee that SmartScreen reputation has already been established for a new app version or publisher.

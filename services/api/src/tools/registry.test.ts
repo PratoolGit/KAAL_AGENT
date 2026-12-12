@@ -4,7 +4,7 @@ import { getTool, listToolDescriptions, listTools } from "./registry.js";
 describe("KAAL built-in and Google tool registry", () => {
   it("registers read-only and side-effecting tools separately", () => {
     expect(listTools().map(tool => tool.id).sort()).toEqual([
-      "calendar.create_event", "calendar.list_events", "drive.search_files", "gmail.create_draft",
+      "calendar.create_event", "calendar.list_events", "database.list_accessible", "database.preview_dataset", "drive.search_files", "gmail.create_draft",
       "gmail.search", "gmail.send", "memory.save", "memory.search", "task.list"
     ]);
   });
@@ -17,6 +17,8 @@ describe("KAAL built-in and Google tool registry", () => {
     expect(getTool("calendar.list_events")?.requiresApproval).toBe(false);
     expect(getTool("drive.search_files")?.requiresApproval).toBe(false);
     expect(getTool("drive.search_files")?.idempotent).toBe(true);
+    expect(getTool("database.preview_dataset")?.requiresApproval).toBe(false);
+    expect(getTool("database.preview_dataset")?.idempotent).toBe(true);
   });
   it("validates exact structured connector inputs and rejects extra properties", () => {
     expect(() => getTool("gmail.search")?.inputSchema.parse({ query: "from:person@example.com" })).not.toThrow();
@@ -31,5 +33,7 @@ describe("KAAL built-in and Google tool registry", () => {
     expect(descriptions.find(tool => tool.id === "gmail.search")?.inputSchema).toBeTruthy();
     expect(descriptions.find(tool => tool.id === "calendar.create_event")?.inputSchema).toBeTruthy();
     expect(descriptions.find(tool => tool.id === "drive.search_files")?.inputSchema).toBeTruthy();
+    expect(descriptions.find(tool => tool.id === "database.preview_dataset")?.inputSchema).toBeTruthy();
+    expect(() => getTool("database.preview_dataset")?.inputSchema.parse({ grantId: "not-a-uuid" })).toThrow();
   });
 });

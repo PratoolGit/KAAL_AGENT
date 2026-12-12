@@ -15,6 +15,10 @@ describe("tool permission engine", () => {
       expect(evaluateCapability({ capability, environment: "cloud", risk: "low", grantedCapabilities: [capability], policyMode: "read_only" }).allowed).toBe(true);
     }
   });
+  it("allows only explicitly granted database reads in read-only mode", () => {
+    expect(evaluateCapability({ capability: "database.read", environment: "cloud", risk: "low", grantedCapabilities: ["database.read"], policyMode: "read_only" }).allowed).toBe(true);
+    expect(evaluateCapability({ capability: "database.write", environment: "cloud", risk: "high", grantedCapabilities: ["database.write"], policyMode: "read_only" }).allowed).toBe(false);
+  });
   it("still blocks Gmail writes in read-only mode", () => {
     expect(evaluateCapability({ capability: "gmail.send", environment: "cloud", risk: "high", grantedCapabilities: ["gmail.send"], policyMode: "read_only" }).allowed).toBe(false);
   });

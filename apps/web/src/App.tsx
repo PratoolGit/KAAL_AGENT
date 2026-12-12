@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { invoke } from "@tauri-apps/api/core";
 
 type Page = "chat" | "tasks" | "approvals" | "memory" | "integrations" | "devices" | "settings";
 type Message = { role: "user" | "assistant"; content: string };
@@ -41,6 +42,7 @@ function App() {
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState("");
   const [showConnection, setShowConnection] = useState(!token);
+  const [desktopMode, setDesktopMode] = useState(false);
   const api = useKaalApi(token);
 
   const notify = useCallback((message: string) => {
@@ -61,7 +63,30 @@ function App() {
     }
   }, [api, token, notify]);
 
-  useEffect(() => { void refreshStatus(); }, [refreshStatus]);
+  useEffect(() => {
+    void refreshStatus();
+    const retry = window.setInterval(() => {
+      if (token && !connected) void refreshStatus();
+    }, 1800);
+    return () => window.clearInterval(retry);
+  }, [refreshStatus, token, connected]);
+  useEffect(() => {
+    if (token) return;
+    void invoke<string>("get_bootstrap_token")
+      .then(value => {
+        if (!value || value.length < 32) return;
+        setDesktopMode(true);
+        sessionStorage.setItem("kaal-api-token", value);
+        setToken(value);
+        setShowConnection(false);
+      })
+      .catch(() => undefined);
+  }, [token]);
+  const onProviderConfigured = useCallback(() => {
+    setConnected(false);
+    setStatus(null);
+  }, []);
+
   useEffect(() => {
     const navigate = (event: Event) => { const next = (event as CustomEvent<Page>).detail; if (nav.some((item) => item.id === next)) setPage(next); };
     window.addEventListener("kaal:navigate", navigate);
@@ -121,7 +146,7 @@ function App() {
         {page === "memory" ? <MemoryPage api={api} connected={connected} notify={notify} /> : null}
         {page === "integrations" ? <IntegrationsPage api={api} connected={connected} notify={notify} /> : null}
         {page === "devices" ? <DevicesPage api={api} connected={connected} notify={notify} /> : null}
-        {page === "settings" ? <SettingsPage status={status} connected={connected} onReconnect={() => setShowConnection(true)} /> : null}
+        {page === "settings" ? <SettingsPage status={status} connected={connected} onReconnect={() => setShowConnection(true)} desktopMode={desktopMode} onProviderConfigured={onProviderConfigured} /> : null}
       </main>
 
       {showConnection ? <ConnectionModal initialToken={token} onClose={() => setShowConnection(false)} onSave={saveToken} /> : null}
@@ -304,6 +329,8 @@ function IntegrationsPage({ api, connected, notify }: { api: ReturnType<typeof u
   type Integration = { id: string; name: string; type: string; configured: boolean; status: string; note?: string; model?: string };
   type DbProvider = { id: string; name: string; engine: "mongodb" | "postgresql"; hint: string; description: string };
   type DbConnection = { id: string; provider_id: string; name: string; engine: string; host: string; database_name: string; status: string; last_tested_at: string };
+  type DbDataset = { datasetType: "table" | "collection"; schemaName: string; datasetName: string; objectType: string; granted: boolean; grantId: string | null; accessMode: string | null; columns?: Array<{ name: string; dataType: string }> };
+  type DatasetPreview = { columns: Array<{ name: string; dataType: string }>; rows: Array<Record<string, unknown>>; truncated: boolean };
   type DriveFile = { id: string; name: string; mimeType: string; modifiedTime: string | null; webViewLink: string | null; size: string | null };
   const [items, setItems] = useState<Integration[]>([]);
   const [waId, setWaId] = useState("");
@@ -318,6 +345,12 @@ function IntegrationsPage({ api, connected, notify }: { api: ReturnType<typeof u
   const [connectionString, setConnectionString] = useState("");
   const [revealDatabaseUri, setRevealDatabaseUri] = useState(false);
   const [databaseBusy, setDatabaseBusy] = useState(false);
+  const [exploringConnectionId, setExploringConnectionId] = useState("");
+  const [datasets, setDatasets] = useState<DbDataset[]>([]);
+  const [datasetsBusy, setDatasetsBusy] = useState(false);
+  const [previewGrantId, setPreviewGrantId] = useState("");
+  const [datasetPreview, setDatasetPreview] = useState<DatasetPreview | null>(null);
+  const [datasetActionBusy, setDatasetActionBusy] = useState(false);
   const [driveQuery, setDriveQuery] = useState("");
   const [driveFiles, setDriveFiles] = useState<DriveFile[]>([]);
   const [driveBusy, setDriveBusy] = useState(false);
@@ -396,6 +429,51 @@ function IntegrationsPage({ api, connected, notify }: { api: ReturnType<typeof u
       notify("Database connection removed."); await refresh();
     } catch (error) { notify(error instanceof Error ? error.message : "Unable to remove database connection"); }
   };
+  const exploreDatabase = async (connectionId: string) => {
+    setExploringConnectionId(connectionId);
+    setDatasetPreview(null);
+    setPreviewGrantId("");
+    setDatasetsBusy(true);
+    try {
+      setDatasets(await api<DbDataset[]>(`/connections/${connectionId}/datasets`));
+    } catch (error) {
+      setDatasets([]);
+      notify(error instanceof Error ? error.message : "Unable to inspect database");
+    } finally { setDatasetsBusy(false); }
+  };
+  const grantDataset = async (dataset: DbDataset) => {
+    if (!exploringConnectionId || dataset.granted || datasetActionBusy) return;
+    setDatasetActionBusy(true);
+    try {
+      await api(`/connections/${exploringConnectionId}/datasets/grants`, {
+        method: "POST",
+        body: JSON.stringify({ datasetType: dataset.datasetType, schemaName: dataset.schemaName, datasetName: dataset.datasetName })
+      });
+      notify("Read-only access granted to this dataset.");
+      await exploreDatabase(exploringConnectionId);
+    } catch (error) { notify(error instanceof Error ? error.message : "Could not grant dataset access"); }
+    finally { setDatasetActionBusy(false); }
+  };
+  const revokeDataset = async (grantId: string) => {
+    if (!exploringConnectionId || datasetActionBusy) return;
+    setDatasetActionBusy(true);
+    try {
+      await api(`/connections/${exploringConnectionId}/datasets/grants/${grantId}`, { method: "DELETE" });
+      if (previewGrantId === grantId) { setPreviewGrantId(""); setDatasetPreview(null); }
+      notify("Dataset access revoked.");
+      await exploreDatabase(exploringConnectionId);
+    } catch (error) { notify(error instanceof Error ? error.message : "Could not revoke dataset access"); }
+    finally { setDatasetActionBusy(false); }
+  };
+  const previewDataset = async (grantId: string) => {
+    if (!exploringConnectionId) return;
+    setPreviewGrantId(grantId);
+    setDatasetPreview(null);
+    try {
+      const result = await api<DatasetPreview>(`/connections/${exploringConnectionId}/datasets/grants/${grantId}/preview?limit=25`);
+      setDatasetPreview(result);
+    } catch (error) { notify(error instanceof Error ? error.message : "Dataset preview failed"); }
+  };
   const searchDrive = async (event?: FormEvent) => {
     event?.preventDefault();
     setDriveBusy(true);
@@ -428,10 +506,29 @@ function IntegrationsPage({ api, connected, notify }: { api: ReturnType<typeof u
           <div className="database-connection-icon">{connection.engine === "mongodb" ? "M" : "PG"}</div>
           <div className="database-connection-copy"><strong>{connection.name}</strong><small>{connection.host} · {connection.database_name} · {connection.engine.toUpperCase()}</small></div>
           <span className={`integration-status ${connection.status === "connected" ? "ready" : "pending"}`}>{connection.status.toUpperCase()}</span>
-          <button className="soft-button" onClick={() => void testDatabaseConnection(connection.id)}>Test</button>
+          <button className="soft-button" onClick={() => void exploreDatabase(connection.id)}>Explore</button><button className="soft-button" onClick={() => void testDatabaseConnection(connection.id)}>Test</button>
           <button className="danger-outline" onClick={() => void removeDatabaseConnection(connection.id)}>Remove</button>
         </div>) : <div className="empty-card compact-empty"><strong>No cloud databases connected</strong><p>Choose a provider above to securely add your first connection.</p></div>}
       </div>
+      {exploringConnectionId ? <div className="database-explorer-panel">
+        <div className="section-title-row">
+          <div><div className="eyebrow">SCHEMA EXPLORER</div><h2>Choose exactly what KAAL can read.</h2></div>
+          <button className="soft-button" onClick={() => { setExploringConnectionId(""); setDatasets([]); setDatasetPreview(null); }}>Close explorer</button>
+        </div>
+        <p>Browse discovered tables and collections, then grant read-only access one dataset at a time. KAAL cannot write to these sources or run custom queries.</p>
+        {datasetsBusy ? <div className="empty-card compact-empty">Inspecting database schema…</div> : datasets.length ? <div className="dataset-list">
+          {datasets.map(dataset => <div className="dataset-row" key={dataset.datasetType + ":" + dataset.schemaName + ":" + dataset.datasetName}>
+            <div className="database-connection-icon">{dataset.datasetType === "collection" ? "M" : "T"}</div>
+            <div className="database-connection-copy"><strong>{dataset.datasetName}</strong><small>{dataset.schemaName ? dataset.schemaName + " · " : ""}{dataset.objectType} · {dataset.datasetType}</small></div>
+            {dataset.granted && dataset.grantId ? <><span className="integration-status ready">READ ONLY</span><button className="soft-button" onClick={() => void previewDataset(dataset.grantId!)} disabled={datasetActionBusy}>Preview</button><button className="danger-outline" onClick={() => void revokeDataset(dataset.grantId!)} disabled={datasetActionBusy}>Revoke</button></> : <button className="primary-button" onClick={() => void grantDataset(dataset)} disabled={datasetActionBusy}>Grant read access</button>}
+          </div>)}
+        </div> : <div className="empty-card compact-empty"><strong>No user tables or collections found</strong><p>Check the selected database and provider permissions.</p></div>}
+        {datasetPreview ? <div className="dataset-preview">
+          <div className="section-title-row"><div><div className="eyebrow">READ-ONLY PREVIEW</div><h2>{datasetPreview.rows.length} rows returned</h2></div>{datasetPreview.truncated ? <span className="integration-status pending">MORE ROWS AVAILABLE</span> : <span className="integration-status ready">END OF PREVIEW</span>}</div>
+          <div className="dataset-table-wrap"><table className="dataset-table"><thead><tr>{datasetPreview.columns.map(column => <th key={column.name}><span>{column.name}</span><small>{column.dataType}</small></th>)}</tr></thead><tbody>{datasetPreview.rows.map((row,index) => <tr key={index}>{datasetPreview.columns.map(column => <td key={column.name}>{row[column.name] === null ? <span className="muted">NULL</span> : typeof row[column.name] === "object" ? JSON.stringify(row[column.name]) : String(row[column.name] ?? "")}</td>)}</tr>)}</tbody></table></div>
+          <small className="muted">Showing a maximum of 25 rows. Preview never modifies source data.</small>
+        </div> : previewGrantId ? <div className="empty-card compact-empty">Loading authorised dataset preview…</div> : null}
+      </div> : null}
       <small className="muted">Available: MongoDB Atlas, Supabase, Neon, Railway, Render, Amazon RDS, Azure Database for PostgreSQL, CockroachDB, Aiven and custom PostgreSQL. Connections are not exposed as arbitrary SQL or MongoDB query tools.</small>
     </section>
 
@@ -470,11 +567,82 @@ function DevicesPage({ api, connected, notify }: { api: ReturnType<typeof useKaa
   return <div className="page-content"><PageHeading eyebrow="HYBRID EXECUTION" title="Your devices, your rules." subtitle="Pair local devices with explicit capabilities. Access can be revoked at any time." /><div className="device-layout"><div className="device-card"><div className="device-graphic">⌘</div><div className="eyebrow">PAIR A DEVICE</div><h2>Bring KAAL to your PC.</h2><p>A one-time code pairs a future KAAL companion. Pairing does not enable unrestricted computer or shell access.</p><div className="permission-options"><strong>Grant these capabilities</strong>{["device.status", "file.list", "file.read", "file.write", "browser.navigate", "browser.extract", "app.launch"].map((value) => <label key={value}><input type="checkbox" checked={capabilities.includes(value)} onChange={() => toggle(value)} />{value}</label>)}</div><button className="primary-button" onClick={() => void startPairing()} disabled={!connected}>Generate pairing code ↗</button>{pairing ? <div className="pairing-code"><span>ONE-TIME PAIRING CODE</span><strong>{pairing.code}</strong><small>Expires in 5 minutes. Share only with your own companion.</small></div> : null}</div><div className="device-list-card"><div className="section-title-row"><h2>Paired devices</h2><button className="soft-button" onClick={() => void refresh()}>↻</button></div>{devices.length ? devices.map((device) => <div className="device-row" key={device.id}><span className="device-row-icon">{device.platform === "windows" ? "▣" : "▤"}</span><div><strong>{device.name}</strong><small>{device.platform} · {device.granted_capabilities.join(", ")}</small></div><span className={`integration-status ${device.status === "online" ? "ready" : "pending"}`}>{device.status.toUpperCase()}</span><button onClick={() => void revoke(device.id)}>Revoke</button></div>) : <div className="empty-card"><span>▣</span><strong>No paired devices</strong><p>Your Windows or Android companion will appear here when paired.</p></div>}</div></div></div>;
 }
 
-function SettingsPage({ status, connected, onReconnect }: { status: Status | null; connected: boolean; onReconnect: () => void }) {
+function SettingsPage(props: {
+  status: Status | null; connected: boolean; onReconnect: () => void;
+  desktopMode: boolean; onProviderConfigured: () => void;
+}) {
+  const { status, connected, onReconnect, desktopMode, onProviderConfigured } = props;
   const providers = useMemo(() => status?.providers ?? [], [status]);
-  return <div className="page-content"><PageHeading eyebrow="PREFERENCES & CONTROL" title="Make KAAL yours." subtitle="Your identity, model preferences, and privacy controls in one place." /><div className="settings-grid"><div className="settings-card"><div className="eyebrow">ASSISTANT IDENTITY</div><div className="settings-identity"><div className="brand-mark large"><span>Κ</span><i /></div><div><h2>KAAL</h2><p>Your persistent personal assistant</p></div></div><div className="settings-row"><span>Version</span><strong>0.1.0 Alpha</strong></div><div className="settings-row"><span>Operating mode</span><strong>Hybrid cloud + local</strong></div><div className="settings-row"><span>Model routing</span><strong>{status?.routingMode ?? "—"}</strong></div></div><div className="settings-card"><div className="eyebrow">MODEL PROVIDERS</div><h2>Intelligence, without lock-in.</h2><p>Configure API keys on the server. KAAL never sends provider secrets to this browser.</p>{providers.length ? providers.map((provider) => <div className="provider-row" key={provider.id}><div><strong>{provider.name}</strong><small>{provider.model}</small></div><span className={`integration-status ${provider.configured ? "ready" : "pending"}`}>{provider.configured ? "CONFIGURED" : "ADD KEY"}</span></div>) : <p className="muted">Connect the API to view provider status.</p>}</div><div className="settings-card wide"><div className="eyebrow">SECURITY MODEL</div><h2>Permission before power.</h2><div className="settings-row"><span>External actions</span><strong>Approval groundwork enabled</strong></div><div className="settings-row"><span>Local device access</span><strong>Device-scoped capability grants</strong></div><div className="settings-row"><span>Secrets in browser</span><strong>Never exposed by provider API</strong></div><div className="settings-row"><span>Session token</span><strong>Session-only browser storage</strong></div><button className="soft-button" onClick={onReconnect}>{connected ? "Reconfigure API connection" : "Connect to KAAL"}</button></div></div></div>;
+  const [providerId, setProviderId] = useState("groq");
+  const [apiKey, setApiKey] = useState("");
+  const [model, setModel] = useState("openai/gpt-oss-120b");
+  const [baseUrl, setBaseUrl] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [providerMessage, setProviderMessage] = useState("");
+  const defaults: Record<string, string> = {
+    groq: "openai/gpt-oss-120b",
+    gemini: "gemini-3.5-flash-lite",
+    nvidia: "nvidia/nemotron-3.5-super-vl-120b-a12b",
+    custom: ""
+  };
+  const changeProvider = (value: string) => {
+    setProviderId(value);
+    setModel(defaults[value] ?? "");
+    setProviderMessage("");
+  };
+  const saveProvider = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!desktopMode || saving || !apiKey.trim() || !model.trim()) return;
+    setSaving(true);
+    setProviderMessage("");
+    try {
+      const message = await invoke<string>("configure_ai_provider", {
+        providerId, apiKey: apiKey.trim(), model: model.trim(),
+        baseUrl: providerId === "custom" ? baseUrl.trim() : null
+      });
+      setApiKey("");
+      setProviderMessage(message);
+      onProviderConfigured();
+    } catch (error) {
+      setProviderMessage(error instanceof Error ? error.message : "Could not save the model provider.");
+    } finally { setSaving(false); }
+  };
+  return <div className="page-content">
+    <PageHeading eyebrow="PREFERENCES & CONTROL" title="Make KAAL yours." subtitle="Your identity, model preferences, and privacy controls in one place." />
+    <div className="settings-grid">
+      <div className="settings-card">
+        <div className="eyebrow">ASSISTANT IDENTITY</div>
+        <div className="settings-identity"><div className="brand-mark large"><span>Κ</span><i /></div><div><h2>KAAL</h2><p>Your persistent personal assistant</p></div></div>
+        <div className="settings-row"><span>Version</span><strong>0.1.0 Alpha</strong></div>
+        <div className="settings-row"><span>Operating mode</span><strong>Hybrid cloud + local</strong></div>
+        <div className="settings-row"><span>Model routing</span><strong>{status?.routingMode ?? "—"}</strong></div>
+      </div>
+      <div className="settings-card">
+        <div className="eyebrow">MODEL PROVIDERS</div><h2>Intelligence, without lock-in.</h2>
+        <p>Provider keys are stored in KAAL's local app data and used only by its backend. They are never sent to the KAAL web interface or written to logs.</p>
+        {providers.length ? providers.map(provider => <div className="provider-row" key={provider.id}><div><strong>{provider.name}</strong><small>{provider.model}</small></div><span className={provider.configured ? "integration-status ready" : "integration-status pending"}>{provider.configured ? "CONFIGURED" : "ADD KEY"}</span></div>) : <p className="muted">No AI provider is configured yet.</p>}
+        {desktopMode ? <form className="desktop-provider-form" onSubmit={saveProvider}>
+          <label>Provider<select value={providerId} onChange={event => changeProvider(event.target.value)}>
+            <option value="groq">Groq</option><option value="gemini">Google Gemini</option><option value="nvidia">NVIDIA NIM</option><option value="custom">Custom OpenAI-compatible</option>
+          </select></label>
+          {providerId === "custom" ? <label>HTTPS API base URL<input value={baseUrl} onChange={event => setBaseUrl(event.target.value)} placeholder="https://api.example.com/v1" required /></label> : null}
+          <label>Model identifier<input value={model} onChange={event => setModel(event.target.value)} placeholder="Provider model ID" required maxLength={200} /></label>
+          <label>Provider API key<input type="password" value={apiKey} onChange={event => setApiKey(event.target.value)} placeholder="Paste your provider key" autoComplete="off" required maxLength={2048} /></label>
+          <button className="primary-button" type="submit" disabled={saving || !connected || !apiKey.trim() || !model.trim() || (providerId === "custom" && !baseUrl.trim())}>{saving ? "Saving securely…" : "Save provider & restart KAAL"}</button>
+          {providerMessage ? <small className="provider-feedback" role="status">{providerMessage}</small> : null}
+        </form> : <p className="muted">To change providers, use the server setup wizard. This browser session does not have permission to change server secrets.</p>}
+      </div>
+      <div className="settings-card wide">
+        <div className="eyebrow">SECURITY MODEL</div><h2>Permission before power.</h2>
+        <div className="settings-row"><span>External actions</span><strong>Approval groundwork enabled</strong></div>
+        <div className="settings-row"><span>Local device access</span><strong>Device-scoped capability grants</strong></div>
+        <div className="settings-row"><span>Secrets in browser</span><strong>Never exposed by provider API</strong></div>
+        <div className="settings-row"><span>Session token</span><strong>{desktopMode ? "Issued by native desktop shell" : "Session-only browser storage"}</strong></div>
+        <button className="soft-button" onClick={onReconnect}>{connected ? "Reconfigure API connection" : "Connect to KAAL"}</button>
+      </div>
+    </div>
+  </div>;
 }
-
 function ConnectionModal({ initialToken, onClose, onSave }: { initialToken: string; onClose: () => void; onSave: (token: string) => void }) {
   const [value, setValue] = useState(initialToken);
   const [visible, setVisible] = useState(false);

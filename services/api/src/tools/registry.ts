@@ -5,6 +5,7 @@ import { createMemory, searchMemories } from "../memory/service.js";
 import { createGmailDraft, searchGmail, sendGmailMessage } from "../integrations/google/gmail.js";
 import { createCalendarEvent, listCalendarEvents } from "../integrations/google/calendar.js";
 import { searchGoogleDriveFiles } from "../integrations/google/drive.js";
+import { listAccessibleCloudDatabaseDatasets, previewGrantedCloudDatabaseDataset } from "../integrations/cloud-database-access.js";
 
 export interface ToolContext {
   db: Database;
@@ -108,6 +109,25 @@ const tools: KaalTool[] = [
       ...(typeof input.timeMax === "string" ? { timeMax: input.timeMax } : {}),
       maxResults: Number(input.maxResults)
     })
+  },
+  {
+    id: "database.list_accessible",
+    description: "List only the database tables and MongoDB collections that the owner has explicitly granted to KAAL for read-only use.",
+    capability: "database.read", risk: "low", environment: "cloud", requiresApproval: false, idempotent: true,
+    inputSchema: z.object({ limit: z.number().int().min(1).max(100).default(50) }).strict(),
+    execute: async (context, input) => {
+      const datasets = await listAccessibleCloudDatabaseDatasets(context.db, context.workspaceId, context.userId, Number(input.limit));
+      return { count: datasets.length, datasets };
+    }
+  },
+  {
+    id: "database.preview_dataset",
+    description: "Preview a bounded number of records from one owner-granted database dataset. Only saved read-only table or collection grants can be used. Never accepts a SQL statement or arbitrary MongoDB filter.",
+    capability: "database.read", risk: "low", environment: "cloud", requiresApproval: false, idempotent: true,
+    inputSchema: z.object({ grantId: z.string().uuid(), maxRows: z.number().int().min(1).max(50).default(20) }).strict(),
+    execute: async (context, input) => previewGrantedCloudDatabaseDataset(
+      context.db, context.config, context.workspaceId, context.userId, String(input.grantId), Number(input.maxRows)
+    )
   },
   {
     id: "drive.search_files",

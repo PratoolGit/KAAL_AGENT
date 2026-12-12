@@ -1,0 +1,140 @@
+name: KAAL Windows Installer
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "apps/desktop/**"
+      - "apps/web/**"
+      - "services/api/**"
+      - "packages/**"
+      - "scripts/prepare-desktop-runtime.mjs"
+      - "scripts/desktop-runtime.mjs"
+      - "package.json"
+      - "package-lock.json"
+      - ".github/workflows/windows-installer.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-installer:
+    name: Build KAAL Windows NSIS installer
+    runs-on: windows-latest
+    env:
+      WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+      WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Set up stable Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Update npm
+        run: npm install --global npm@11.21.2
+
+      - name: Install workspace dependencies
+        run: npm install
+
+      - name: Validate desktop scripts
+        shell: pwsh
+        run: |
+          node --check scripts/prepare-desktop-runtime.mjs
+          node --check scripts/desktop-runtime.mjs
+          node --check scripts/smoke-pglite.mjs
+
+      - name: Import Authenticode certificate
+        id: signing
+        if: ${{ env.WINDOWS_CERTIFICATE != '' && env.WINDOWS_CERTIFICATE_PASSWORD != '' }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $certificateDir = Join-Path $env:RUNNER_TEMP "kaal-signing"
+          New-Item -ItemType Directory -Force -Path $certificateDir | Out-Null
+          $pfxPath = Join-Path $certificateDir "kaal-signing.pfx"
+          $bytes = [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE)
+          [IO.File]::WriteAllBytes($pfxPath, $bytes)
+          $password = ConvertTo-SecureString -String $env:WINDOWS_CERTIFICATE_PASSWORD -Force -AsPlainText
+          $certificate = Import-PfxCertificate -FilePath $pfxPath -CertStoreLocation Cert:\CurrentUser\My -Password $password
+          if (-not $certificate -or -not $certificate.HasPrivateKey) {
+            throw "The supplied PFX did not import with a private key."
+          }
+          $thumbprint = ($certificate.Thumbprint -replace "\s", "")
+          $subject = $certificate.GetNameInfo([System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false)
+          $configPath = "apps/desktop/src-tauri/tauri.conf.json"
+          $config = Get-Content $configPath -Raw | ConvertFrom-Json
+          $config.bundle.windows.certificateThumbprint = $thumbprint
+          $config.bundle.publisher = $subject
+          $config | ConvertTo-Json -Depth 40 | Set-Content -Path $configPath -Encoding utf8
+          Remove-Item -Force $pfxPath
+          "SIGNING_ENABLED=true" >> $env:GITHUB_OUTPUT
+          "SIGNING_PUBLISHER=$subject" >> $env:GITHUB_OUTPUT
+          Write-Host "Imported Authenticode certificate for publisher: $subject"
+
+      - name: Typecheck and test application
+        run: |
+          npm run typecheck
+          npm test
+
+      - name: Build native app and installer
+        run: npm run desktop:build:windows
+
+      - name: Verify Authenticode signature
+        if: steps.signing.outputs.SIGNING_ENABLED == 'true'
+        shell: pwsh
+        env:
+          EXPECTED_PUBLISHER: ${{ steps.signing.outputs.SIGNING_PUBLISHER }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $installers = Get-ChildItem "apps/desktop/src-tauri/target/release/bundle/nsis" -Filter "*.exe"
+          if (-not $installers) { throw "No NSIS installer was produced." }
+          foreach ($installer in $installers) {
+            $signature = Get-AuthenticodeSignature -FilePath $installer.FullName
+            if ($signature.Status -ne "Valid") {
+              throw "Installer signature validation failed: $($installer.Name) ($($signature.Status))"
+            }
+            $actualPublisher = $signature.SignerCertificate.GetNameInfo([System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false)
+            if (-not [String]::Equals($actualPublisher, $env:EXPECTED_PUBLISHER, [StringComparison]::OrdinalIgnoreCase)) {
+              throw "Installer was signed by unexpected publisher '$actualPublisher'. Expected '$env:EXPECTED_PUBLISHER'."
+            }
+            Write-Host "$($installer.Name): $($signature.Status) - $actualPublisher"
+          }
+
+      - name: Record unsigned preview status
+        if: steps.signing.outputs.SIGNING_ENABLED != 'true'
+        shell: pwsh
+        run: |
+          Write-Host "No Windows code-signing certificate was configured."
+          Write-Host "This build is an unsigned preview installer. Add WINDOWS_CERTIFICATE and WINDOWS_CERTIFICATE_PASSWORD GitHub Actions secrets for Authenticode signing."
+
+      - name: Upload Windows installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: KAAL-Windows-Installer
+          path: apps/desktop/src-tauri/target/release/bundle/nsis/*.exe
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+
+      - name: Build summary
+        if: always()
+        shell: pwsh
+        run: |
+          if ("${{ steps.signing.outputs.SIGNING_ENABLED }}" -eq "true") {
+            "### KAAL Windows installer" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+            "**Authenticode signing:** Valid" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+            "**Publisher:** ${{ steps.signing.outputs.SIGNING_PUBLISHER }}" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          } else {
+            "### KAAL Windows installer" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+            "**Authenticode signing:** Not configured — unsigned preview artifact" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+            "Add the repository Actions secrets WINDOWS_CERTIFICATE (Base64 PFX) and WINDOWS_CERTIFICATE_PASSWORD to enable signing." | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          }

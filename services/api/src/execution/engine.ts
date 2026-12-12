@@ -3,7 +3,7 @@ import type { AppConfig } from "../config.js";
 import { getTool } from "../tools/registry.js";
 import { evaluateCapability } from "@kaal/tool-engine";
 
-const WORKSPACE_GRANTS = ["memory.search", "memory.create", "task.read", "gmail.read", "gmail.draft", "gmail.send", "calendar.read", "calendar.events.create", "drive.read"];
+const WORKSPACE_GRANTS = ["memory.search", "memory.create", "task.read", "gmail.read", "gmail.draft", "gmail.send", "calendar.read", "calendar.events.create", "drive.read", "database.read"];
 const POLICY_MODE = "high_autonomy" as const;
 const LEASE_SECONDS = 90;
 

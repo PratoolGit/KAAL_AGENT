@@ -32,7 +32,9 @@
 - [x] Fixed Gmail and Google Calendar connector dispatch through the allowlisted tool registry.
 - [x] Read-only Google Drive metadata search gated by the limited `drive.file` OAuth scope.
 - [x] Cloud database connection catalog for MongoDB Atlas and managed PostgreSQL-compatible providers; verify-only connection tests and encrypted credential vault.
-- [ ] Explicit per-database schema/table/collection selection and safe read-only data tools; writes require a separate permission and approval design.
+- [x] Explicit per-database schema/table/collection discovery and owner-granted read-only previews.
+- [x] Bounded database read-only agent tools that accept grant IDs, not raw SQL or arbitrary MongoDB filters.
+- [ ] Database write capabilities with separate permissions and exact-action approval.
 - [ ] General execution sandbox and external connector SDK.
 - [ ] Broad post-action verification and WebSocket event replay.
 
@@ -97,7 +99,10 @@
 - [x] Device pairing protocol, scoped grants, heartbeat, and revocation groundwork.
 - [x] Fast Windows launcher for local services, first-run configuration, service health checks, and auto-open.
 - [x] Installable PWA shell for a standalone app window.
-- [ ] Native bundled MSI/EXE, signed releases, and Windows service lifecycle management.
+- [x] Native Tauri desktop shell with bundled Node runtime, PGlite, API, worker, and web UI.
+- [x] NSIS `.exe` installer build workflow and conditional Authenticode certificate import/signature verification.
+- [ ] Publisher certificate provisioning and end-user SmartScreen reputation; sign-ready workflow must be supplied a trusted certificate.
+- [ ] Windows service/background mode and local action runtime.
 - [ ] Windows companion UX and secure execution agent.
 - [ ] Approved folder, app-launch, and browser operations with local audit.
 - [ ] Emergency disconnect and offline resume checks.

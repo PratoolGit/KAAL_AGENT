@@ -3,7 +3,7 @@
 KAAL is a persistent personal AI assistant designed to understand objectives, plan multi-step work, remember useful context, route requests across model providers, and act through explicitly authorized cloud integrations and paired local devices.
 
 <aside>
-  **KAAL Alpha · Agent Intelligence + Fast Start + Connections Hub** — the repository includes authenticated chat, automatic model routing, PostgreSQL-backed long-term memory, structured plans, an allowlisted built-in tool registry, a durable task worker with checkpoints and recovery, exact-action approvals, official WhatsApp Business webhook intake, and a React control panel. It is not yet the complete KAAL product described in the SRS.
+  **KAAL Alpha · Database Explorer + Native Windows Desktop** — the repository includes authenticated chat, automatic model routing, PostgreSQL-backed long-term memory, structured plans, an allowlisted built-in tool registry, a durable task worker with checkpoints and recovery, exact-action approvals, official WhatsApp Business webhook intake, and a React control panel. It is not yet the complete KAAL product described in the SRS.
 </aside>
 
 ## Product principles
@@ -34,8 +34,8 @@ KAAL is a persistent personal AI assistant designed to understand objectives, pl
 | Windows companion pairing | One-time pairing code, device token hashing, scoped capability grants, heartbeat, revoke |
 | Cloud browser execution | Planned; not enabled in this foundation build |
 | Windows local execution | Pairing protocol and policy groundwork only; action runtime is planned |
-| Cloud database connections | MongoDB Atlas plus managed PostgreSQL providers; connection test, encrypted secret storage, metadata-only UI; no arbitrary query execution |
-| Windows quick launch | Single-click Windows launcher and installable PWA shell; a signed native MSI/EXE is still planned |
+| Cloud database connections | MongoDB Atlas plus managed PostgreSQL providers; encrypted credentials, owner-approved dataset discovery, bounded read-only previews and agent tools |
+| Native Windows desktop | Tauri 2 NSIS `.exe` installer pipeline bundling Node, local database, API, worker and web UI; Authenticode signing is conditional on a publisher certificate |
 | Google OAuth for Workspace | Implemented for Gmail/Calendar/Drive file permission; API-token remains the KAAL app login bootstrap |
 | Android client | Planned |
 | Voice | Planned |
@@ -64,6 +64,21 @@ KAAL includes a fast first-run path and an all-in-one local profile. You do not 
 4. KAAL starts its embedded database, API, worker, and web UI, then opens your browser.
 
 You can install the opened KAAL web app as a standalone desktop window using Chrome or Edge's **Install app** option. The current desktop experience is an installable PWA shell running the local services; a bundled native MSI/EXE installer and background Windows service are future work.
+
+### Native Windows desktop installer
+
+The native Tauri installer is built by [KAAL Windows Installer](.github/workflows/windows-installer.yml). The workflow uploads an artifact named `KAAL-Windows-Installer` after a successful build. The installer bundles Node.js and KAAL's local runtime, so the installed desktop app does not need a separate Node.js or PostgreSQL installation.
+
+The workflow signs the NSIS executable only when the repository has a valid code-signing PFX configured. See [Windows installer and signing](docs/WINDOWS_INSTALLER.md). A build without a publisher certificate is clearly marked as an unsigned preview.
+
+To build locally on Windows with Rust and MSVC Build Tools installed:
+
+```powershell
+npm install
+npm run desktop:build:windows
+```
+
+The generated installer is under `apps/desktop/src-tauri/target/release/bundle/nsis/`.
 
 ### Other platforms / manual setup
 
@@ -150,6 +165,13 @@ All `/api/v1/*` routes require `Authorization: Bearer <KAAL_API_TOKEN>`.
 | GET/POST | `/api/v1/memory` | List/search or create memories |
 | DELETE | `/api/v1/memory/:id` | Delete a memory |
 | GET | `/api/v1/integrations` | Integration/provider status |
+| GET/POST | `/api/v1/connections` | List saved cloud connections / verify and save a new database URI |
+| GET | `/api/v1/connections/providers` | Supported cloud database connection providers |
+| GET | `/api/v1/connections/:id/datasets` | Discover tables/views or MongoDB collections and show current grants |
+| POST/DELETE | `/api/v1/connections/:id/datasets/grants` | Grant or revoke a dataset's read-only permission |
+| GET | `/api/v1/connections/:id/datasets/grants/:grantId/preview` | Preview up to 50 rows/documents from a granted dataset |
+| GET | `/api/v1/database/access` | List datasets currently approved for KAAL agent access |
+| GET | `/api/v1/database/access/:grantId/preview` | Agent-facing bounded preview for one granted dataset |
 | GET | `/api/v1/google/status` | Connected Google account and granted scopes |
 | POST | `/api/v1/google/connect` | Generate one-time OAuth authorization URL |
 | DELETE | `/api/v1/google/connection` | Revoke/clear stored Google credentials |
@@ -172,7 +194,7 @@ npm run build
 
 ## Built-in execution tools
 
-The server registry exposes `memory.search`, `memory.save`, `task.list`, `gmail.search`, `gmail.create_draft`, `gmail.send`, `calendar.list_events`, `calendar.create_event`, and read-only `drive.search_files` when its Drive permission is granted. Search/list tools are read-only. Draft creation, sending, memory writes, and Calendar writes always require approval. Every model-proposed tool ID and input is validated against the registry; backend permissions and Google connection scopes are checked again at execution time. Unknown tools and unsupported `cloud_browser` / `windows_local` steps remain manual. There is no arbitrary shell, script, browser, or Windows action execution in this release.
+The server registry exposes `memory.search`, `memory.save`, `task.list`, Gmail and Calendar tools, read-only `drive.search_files`, plus `database.list_accessible` and `database.preview_dataset` when the owner has granted per-dataset read-only access. Search/list tools are read-only. Draft creation, sending, memory writes, and Calendar writes always require approval. Every model-proposed tool ID and input is validated against the registry; backend permissions and Google connection scopes are checked again at execution time. Unknown tools and unsupported `cloud_browser` / `windows_local` steps remain manual. Database tools accept only an existing grant ID and a bounded preview count; no tool accepts raw SQL or arbitrary MongoDB filters. There is no arbitrary shell, script, browser, or Windows action execution in this release.
 
 Task steps are claimed through PostgreSQL row locks and expiring leases. The worker persists step output/checkpoints and a task event timeline. Only idempotent built-in tools can be replayed after an interruption; ambiguous non-idempotent work is marked failed for manual review. Expired approvals block their step and pause the task.
 
@@ -188,7 +210,7 @@ Task steps are claimed through PostgreSQL row locks and expiring leases. The wor
 - Inbound WhatsApp messages are accepted only after webhook signature validation; unknown contacts are ignored.
 - A WhatsApp send timeout is not blindly retried because Meta may already have accepted the request.
 
-See [Security model](docs/SECURITY.md), [Architecture](docs/ARCHITECTURE.md), [Connections Hub](docs/CONNECTORS.md), and the source [SRS](docs/SRS.md).
+See [Security model](docs/SECURITY.md), [Architecture](docs/ARCHITECTURE.md), [Connections Hub](docs/CONNECTORS.md), [Windows installer and signing](docs/WINDOWS_INSTALLER.md), and the source [SRS](docs/SRS.md).
 
 ## Status and next milestones
 

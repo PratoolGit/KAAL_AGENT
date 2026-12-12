@@ -53,3 +53,27 @@
 .database-uri-control{display:flex;align-items:center;gap:7px}
 .database-uri-control input{flex:1;min-width:0}
 .uri-visibility-toggle{height:36px;padding:0 12px;border:1px solid var(--line2);border-radius:8px;background:rgba(174,158,247,.08);color:#c7bdf7;font:9px 'DM Mono',monospace;cursor:pointer}
+
+.database-explorer-panel{margin-top:17px;padding:18px;border:1px solid rgba(176,161,245,.2);border-radius:12px;background:linear-gradient(145deg,rgba(19,22,33,.94),rgba(12,15,23,.92))}
+.database-explorer-panel>p{font-size:10px;line-height:1.7;color:#949daf;max-width:760px}
+.dataset-list{border-top:1px solid var(--line);margin-top:13px}
+.dataset-row{display:flex;align-items:center;gap:9px;padding:11px 0;border-bottom:1px solid var(--line)}
+.dataset-row .database-connection-copy{flex:1;min-width:0}
+.dataset-row .soft-button,.dataset-row .danger-outline{font-size:9px;padding:7px 9px;white-space:nowrap}
+.dataset-row .primary-button{font-size:9px;padding:8px 10px;white-space:nowrap}
+.dataset-preview{margin-top:19px;border-top:1px solid var(--line);padding-top:15px}
+.dataset-table-wrap{overflow:auto;max-height:410px;border:1px solid var(--line);border-radius:9px;margin:12px 0}
+.dataset-table{width:100%;border-collapse:collapse;font-size:9px;min-width:540px}
+.dataset-table th,.dataset-table td{padding:9px 11px;text-align:left;border-bottom:1px solid var(--line);max-width:260px;vertical-align:top}
+.dataset-table th{position:sticky;top:0;background:#171b29;color:#d9dded;font-weight:600}
+.dataset-table th span,.dataset-table th small{display:block}
+.dataset-table th small{font:8px 'DM Mono',monospace;color:#8993a8;margin-top:4px;font-weight:400}
+.dataset-table td{color:#bbc2d1;overflow-wrap:anywhere}
+.dataset-table tr:last-child td{border-bottom:0}
+@media(max-width:760px){.dataset-row{flex-wrap:wrap}.dataset-row .database-connection-copy{flex-basis:calc(100% - 55px)}.dataset-row .integration-status{margin-left:40px}.dataset-row .primary-button{margin-left:auto}}
+
+.desktop-provider-form{display:grid;gap:10px;margin-top:15px;padding-top:15px;border-top:1px solid var(--line)}
+.desktop-provider-form label{display:grid;gap:6px;font:9px 'DM Mono',monospace;color:#a8b0c0}
+.desktop-provider-form input,.desktop-provider-form select{width:100%;min-width:0;border:1px solid var(--line2);border-radius:8px;background:#0b0e16;color:#e3e6ef;padding:10px;font:10px 'DM Sans',sans-serif;outline:0}
+.desktop-provider-form input:focus,.desktop-provider-form select:focus{border-color:rgba(185,168,255,.5)}
+.provider-feedback{display:block;color:#a99ce8;font-size:9px;line-height:1.6}

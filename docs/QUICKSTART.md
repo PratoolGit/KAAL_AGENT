@@ -24,6 +24,12 @@ For a fast first run with one optional Groq-key prompt, use `npm run setup:quick
 
 The launcher binds the embedded database to loopback only. The API and worker use a one-connection pool each in this profile. Stopping KAAL does not delete the database.
 
+## Native Windows desktop installer
+
+Download the `KAAL-Windows-Installer` artifact from the latest successful [KAAL Windows Installer workflow](https://github.com/PratoolGit/KAAL_AGENT/actions/workflows/windows-installer.yml). Run the generated NSIS `.exe` for a current-user installation. It bundles Node.js and the KAAL local database/API/worker/web runtime; the user does not need a global Node.js or PostgreSQL installation. First launch creates the local workspace token and encryption key automatically. Open **Settings → Model Providers** to configure Groq, Gemini, NVIDIA NIM, or a custom HTTPS OpenAI-compatible endpoint without editing files or using a terminal.
+
+The Windows artifact is Authenticode-signed only when the repository Actions secrets `WINDOWS_CERTIFICATE` (Base64 PFX) and `WINDOWS_CERTIFICATE_PASSWORD` are configured. Without them, the workflow publishes an unsigned preview and labels it as such. See [Windows installer and signing](WINDOWS_INSTALLER.md).
+
 ## Adding or changing AI providers
 
 Run `npm run setup` again. The wizard can retain the existing provider list or replace it, then add providers for automatic fallback. The quick-start Groq model defaults to `openai/gpt-oss-120b`; verify the model entitlement and rate limits for your own provider account. The model ID can be changed during setup.

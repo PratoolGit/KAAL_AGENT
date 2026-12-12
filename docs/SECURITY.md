@@ -69,3 +69,14 @@ Fastify redacts authorization and cookie headers. Audit rows capture metadata an
 Remote database URIs are accepted only over the authenticated, workspace-scoped Connections API. The server tests each new connection before persisting it, encrypts the complete URI with AES-256-GCM and per-connection associated data, and never returns or logs the original URI in normal API responses. List endpoints expose safe metadata only. API route logs redact authorization headers; provider error details returned to clients are normalized.
 
 PostgreSQL-compatible connections require TLS and public-hostname resolution; MongoDB inputs are restricted to Atlas SRV hostnames. Deployment egress controls and managed-provider network allowlists remain required defenses. This alpha does not provide arbitrary SQL/MongoDB queries, schema enumeration, or database write tools to models. Those capabilities require a separate explicit dataset and capability grant design.
+
+
+## Owner-granted database datasets
+
+Database connections are not automatically agent permissions. The owner must choose an inspected table/view or MongoDB collection and create a read-only grant. A grant is scoped to a specific connection, workspace, and user. The planner sees database read tools only while at least one grant is active. The tools accept only an opaque grant ID and a bounded row count; no free-form SQL, MongoDB query documents, file-system paths, or command text are accepted. The API and worker re-check the grant at execution time, so a revoked grant or disconnected database blocks queued work.
+
+The external database credential may technically possess wider rights than KAAL uses. The preview adapters issue only bounded read operations; configure a database account with least-privilege SELECT/list/find permissions at the provider as an additional defense. No write connector is enabled in this milestone.
+
+## Native Windows app secrets and process boundary
+
+The desktop shell creates the local KAAL API token and integration encryption key using the OS cryptographic random source. These secrets and provider API keys are stored in a per-user app-data configuration file rather than in the installed program directory or web frontend. Windows user profile ACLs protect that file; the application never returns provider keys to the web UI. The bundled Node service listens on loopback, and the database listener is also loopback-only. The Tauri shell manages and terminates the local child process tree when it exits. The current alpha does not yet use Windows Credential Manager/DPAPI for key encryption or run its service as a separate Windows background service.

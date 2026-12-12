@@ -18,6 +18,8 @@ import { createGoogleAuthorizationUrl, completeGoogleOAuth, discardGoogleOAuthSt
 import { encryptSecret, decryptSecret } from "./integrations/google/crypto.js";
 import { CLOUD_DATABASE_PROVIDERS, probeCloudDatabaseConnection } from "./integrations/cloud-databases.js";
 import { searchGoogleDriveFiles } from "./integrations/google/drive.js";
+import { getOwnedCloudDatabaseConnection, listCloudDatabaseDatasets, validateCloudDatabaseDataset, previewGrantedCloudDatabaseDataset, listAccessibleCloudDatabaseDatasets } from "./integrations/cloud-database-access.js";
+import type { DiscoveredDataset } from "./integrations/database-explorer.js";
 
 const ChatInput = z.object({ message: z.string().trim().min(1).max(12000), conversationId: z.string().uuid().optional(), providerId: z.string().max(80).optional() });
 const PlanInput = z.object({ objective: z.string().trim().min(5).max(6000), providerId: z.string().max(80).optional() });
@@ -504,6 +506,119 @@ export function buildServer({ config, db }: AppDependencies): FastifyInstance {
       await db`INSERT INTO audit_events (workspace_id, actor_user_id, action, resource_type, resource_id)
         VALUES (${principal.workspaceId}::uuid, ${principal.userId}::uuid, 'database_connection.deleted', 'cloud_database_connection', ${parsedId.data})`;
       return { success: true, data: { disconnected: true } };
+    });
+
+    api.get("/connections/:id/datasets", async (request, reply) => {
+      const principal = requirePrincipal(request);
+      const id = z.string().uuid().safeParse((request.params as { id: string }).id);
+      if (!id.success) return reply.code(400).send(errorResponse("invalid_connection_id", "Connection identifier is invalid."));
+      try {
+        const datasets = await listCloudDatabaseDatasets(db, config, principal.workspaceId, principal.userId, id.data);
+        if (!datasets) return reply.code(404).send(errorResponse("connection_not_found", "Database connection was not found."));
+        return { success: true, data: datasets };
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "Unable to inspect this database.";
+        return reply.code(502).send(errorResponse("database_inspection_failed", message));
+      }
+    });
+
+    api.post("/connections/:id/datasets/grants", async (request, reply) => {
+      const principal = requirePrincipal(request);
+      const connectionId = z.string().uuid().safeParse((request.params as { id: string }).id);
+      const parsed = z.object({
+        datasetType: z.enum(["table", "collection"]),
+        schemaName: z.string().max(255).default(""),
+        datasetName: z.string().trim().min(1).max(255)
+      }).strict().safeParse(request.body);
+      if (!connectionId.success) return reply.code(400).send(errorResponse("invalid_connection_id", "Connection identifier is invalid."));
+      if (!parsed.success) return reply.code(400).send(errorResponse("invalid_dataset_grant", "Choose a discovered table or collection."));
+      const connection = await getOwnedCloudDatabaseConnection(db, config, principal.workspaceId, principal.userId, connectionId.data);
+      if (!connection) return reply.code(404).send(errorResponse("connection_not_found", "Database connection was not found."));
+      const dataset: DiscoveredDataset = {
+        datasetType: parsed.data.datasetType,
+        schemaName: parsed.data.schemaName,
+        datasetName: parsed.data.datasetName,
+        objectType: parsed.data.datasetType
+      };
+      try {
+        const exists = await validateCloudDatabaseDataset(connection, dataset);
+        if (!exists) return reply.code(404).send(errorResponse("dataset_not_found", "That table or collection was not found in the connected database."));
+        const [grant] = await db`
+          INSERT INTO cloud_database_dataset_grants (
+            connection_id, workspace_id, user_id, dataset_type, schema_name, dataset_name, access_mode
+          ) VALUES (
+            ${connection.id}::uuid, ${principal.workspaceId}::uuid, ${principal.userId}::uuid,
+            ${dataset.datasetType}, ${dataset.schemaName}, ${dataset.datasetName}, 'read_only'
+          )
+          ON CONFLICT (connection_id, user_id, dataset_type, schema_name, dataset_name)
+          DO UPDATE SET user_id = EXCLUDED.user_id, access_mode = 'read_only'
+          RETURNING id, dataset_type, schema_name, dataset_name, access_mode, granted_at
+        `;
+        await db`INSERT INTO audit_events (workspace_id, actor_user_id, action, resource_type, resource_id)
+          VALUES (${principal.workspaceId}::uuid, ${principal.userId}::uuid, 'database_dataset.granted', 'cloud_database_dataset_grant', ${String((grant as { id: string }).id)})`;
+        return reply.code(201).send({ success: true, data: grant });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "Could not grant database dataset access.";
+        return reply.code(502).send(errorResponse("dataset_grant_failed", message));
+      }
+    });
+
+    api.delete("/connections/:id/datasets/grants/:grantId", async (request, reply) => {
+      const principal = requirePrincipal(request);
+      const params = request.params as { id: string; grantId: string };
+      const connectionId = z.string().uuid().safeParse(params.id);
+      const grantId = z.string().uuid().safeParse(params.grantId);
+      if (!connectionId.success || !grantId.success) return reply.code(400).send(errorResponse("invalid_dataset_grant", "Dataset grant identifier is invalid."));
+      const removed = await db`
+        DELETE FROM cloud_database_dataset_grants
+        WHERE id = ${grantId.data}::uuid AND connection_id = ${connectionId.data}::uuid
+          AND workspace_id = ${principal.workspaceId}::uuid AND user_id = ${principal.userId}::uuid
+        RETURNING id
+      `;
+      if (!removed.length) return reply.code(404).send(errorResponse("dataset_grant_not_found", "Dataset access grant was not found."));
+      await db`INSERT INTO audit_events (workspace_id, actor_user_id, action, resource_type, resource_id)
+        VALUES (${principal.workspaceId}::uuid, ${principal.userId}::uuid, 'database_dataset.revoked', 'cloud_database_dataset_grant', ${grantId.data})`;
+      return { success: true, data: { revoked: true } };
+    });
+
+    api.get("/connections/:id/datasets/grants/:grantId/preview", async (request, reply) => {
+      const principal = requirePrincipal(request);
+      const params = request.params as { id: string; grantId: string };
+      const connectionId = z.string().uuid().safeParse(params.id);
+      const grantId = z.string().uuid().safeParse(params.grantId);
+      const query = z.object({ limit: z.coerce.number().int().min(1).max(50).default(25) }).safeParse(request.query);
+      if (!connectionId.success || !grantId.success || !query.success) return reply.code(400).send(errorResponse("invalid_dataset_preview", "Dataset preview request is invalid."));
+      const [owned] = await db`SELECT id FROM cloud_database_connections WHERE id = ${connectionId.data}::uuid AND workspace_id = ${principal.workspaceId}::uuid AND user_id = ${principal.userId}::uuid`;
+      if (!owned) return reply.code(404).send(errorResponse("connection_not_found", "Database connection was not found."));
+      try {
+        const [grant] = await db`SELECT id FROM cloud_database_dataset_grants WHERE id = ${grantId.data}::uuid AND connection_id = ${connectionId.data}::uuid AND workspace_id = ${principal.workspaceId}::uuid AND user_id = ${principal.userId}::uuid`;
+        if (!grant) return reply.code(403).send(errorResponse("dataset_access_not_granted", "Grant read-only access to this dataset before previewing it."));
+        const preview = await previewGrantedCloudDatabaseDataset(db, config, principal.workspaceId, principal.userId, grantId.data, query.data.limit);
+        return { success: true, data: preview };
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "Dataset preview failed.";
+        return reply.code(502).send(errorResponse("dataset_preview_failed", message));
+      }
+    });
+
+    api.get("/database/access", async (request) => {
+      const principal = requirePrincipal(request);
+      const rows = await listAccessibleCloudDatabaseDatasets(db, principal.workspaceId, principal.userId, 100);
+      return { success: true, data: rows };
+    });
+
+    api.get("/database/access/:grantId/preview", async (request, reply) => {
+      const principal = requirePrincipal(request);
+      const grantId = z.string().uuid().safeParse((request.params as { grantId: string }).grantId);
+      const query = z.object({ limit: z.coerce.number().int().min(1).max(50).default(20) }).safeParse(request.query);
+      if (!grantId.success || !query.success) return reply.code(400).send(errorResponse("invalid_dataset_preview", "Dataset preview request is invalid."));
+      try {
+        const preview = await previewGrantedCloudDatabaseDataset(db, config, principal.workspaceId, principal.userId, grantId.data, query.data.limit);
+        return { success: true, data: preview };
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "Dataset preview failed.";
+        return reply.code(403).send(errorResponse("dataset_preview_unavailable", message));
+      }
     });
 
     api.get("/google/drive/files", async (request, reply) => {

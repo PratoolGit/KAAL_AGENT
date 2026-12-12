@@ -1,6 +1,6 @@
 # KAAL Implementation Status
 
-**Repository state:** foundation + Agent Execution Engine + Advanced Agent Intelligence + fast local launch + Connections Hub
+**Repository state:** database explorer + Tauri Windows desktop and installer pipeline on top of the Agent Execution Engine and Connections Hub
 **Release target:** KAAL Alpha
 **Status legend:** `IMPLEMENTED` means code exists; `VERIFIED` requires automated or documented test evidence; `PLANNED` means not yet implemented.
 
@@ -30,8 +30,10 @@
 | Google OAuth connection | IMPLEMENTED | Server-side auth-code flow, PKCE S256, single-use state, offline refresh, verified Google identity |
 | Google credential storage | IMPLEMENTED | AES-256-GCM with workspace/account/token-purpose associated data and server-only master key |
 | Cloud database vault | IMPLEMENTED | MongoDB Atlas and managed PostgreSQL URI verification; encrypted credentials, scoped metadata list/retest/delete, audit events |
+| Database explorer | IMPLEMENTED | Owner-granted read-only table/collection permissions, schema discovery, bounded preview, and grant-ID-only agent tools |
 | Google Drive | IMPLEMENTED | `drive.file` scope, metadata-only file search, read-only allowlisted tool; existing account needs re-consent |
-| Windows fast launch | IMPLEMENTED | `Start-KAAL.bat`, quick first-run configuration, service health wait, browser launch, installable PWA shell |
+| Native Windows desktop | IMPLEMENTED | Tauri 2 shell, bundled Node.js/PGlite/API/worker/web runtime, first-run app secrets, model provider configuration UI, and NSIS installer workflow |
+| Windows Authenticode pipeline | IMPLEMENTED | Imports a publisher PFX from GitHub Actions secrets, sets thumbprint, validates final signature; unsigned preview when no certificate is supplied |
 | Gmail connector | IMPLEMENTED | Search/snippet retrieval, approval-gated draft creation and sending via fixed Gmail API endpoints |
 | Calendar connector | IMPLEMENTED | Primary calendar event listing and approval-gated timed event creation |
 | Web UI | IMPLEMENTED | React pages for chat, tasks, approvals, memory, integrations, devices, settings, cloud database connections, and Drive search |
@@ -41,9 +43,9 @@
 
 - Google OAuth/OIDC as the KAAL app login, secure refreshable sessions, multi-user/workspace APIs. The Google Workspace OAuth connection is a separate integration, not application login.
 - General external connector dispatch and broad outcome-verification framework.
-- Drive, Telegram, and generic connector SDK execution. Gmail and Calendar have initial fixed API adapters.
+- Telegram and generic connector SDK execution. Drive metadata search is implemented through a limited `drive.file` permission; full-drive indexing and content downloads are not implemented.
 - Isolated cloud browser worker.
-- Native bundled Windows MSI/EXE, Windows service/lifecycle management, and local action runtime; current Windows entry point is a single-click script plus installable PWA shell. Device pairing is protocol groundwork only.
+- Windows local computer-action runtime, Windows service/background mode, code-signing certificate ownership, SmartScreen reputation accumulation, and native installer runtime verification on physical end-user Windows hardware. Device pairing remains protocol groundwork only.
 - Android application.
 - Voice and wake-word subsystem.
 - Plugin/MCP/skills runtime and sandbox.
@@ -53,4 +55,4 @@
 
 ## Verification record
 
-Implemented means code is present, not that the feature is production-certified. Record command outputs, commit SHA, workflow run URL, and known failures here after CI. Do not mark a requirement `VERIFIED` just because a file or screen exists.
+Implemented means code is present, not that the feature is production-certified. The Windows installer workflow can publish a signed artifact only when a valid publisher certificate is supplied through repository Actions secrets; the first unsigned CI artifact is not to be described as signed. Record command outputs, commit SHA, workflow run URL, and known failures here after CI. Do not mark a requirement `VERIFIED` just because a file or screen exists.

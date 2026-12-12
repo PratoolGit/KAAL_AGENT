@@ -25,7 +25,17 @@ After granting Drive access, use the Drive search in **Integrations** or ask KAA
 
 - Connection secrets are encrypted on the API server with AES-256-GCM and are never included in API responses.
 - Database connection tests are read-only and limited to a ping / `SELECT 1`.
-- A saved database connection is not automatically available to the model. KAAL does not expose arbitrary SQL, MongoDB queries, shell commands, or write operations in this milestone.
-- A future dataset authorization step must let the owner select specific databases, schemas, tables, or collections and define read/write permissions before agent query tools are enabled.
+- A saved database connection is not automatically available to the model. The owner must inspect and explicitly grant individual tables/views or collections as read-only datasets.
+- The planner gets two bounded tools only when grants exist: list accessible datasets and preview records using a grant ID. It cannot submit SQL text, MongoDB query filters, update operations, or delete operations.
+- Grants are revocable and checked again at tool execution time. The current external database adapter still depends on the configured database account's permissions, so use a least-privilege database account with SELECT/list/find permissions.
 - PostgreSQL-compatible host coverage depends on each provider exposing a standard PostgreSQL connection URI and allowing the KAAL server's network connection. Provider-specific IAM-only authentication, private networking, and custom CA bundles are not yet implemented.
 - MySQL/PlanetScale, Firebase/Firestore, Redis, S3, OneDrive, Dropbox, and full-drive Google indexing are not included in this milestone.
+
+
+## Database explorer and agent access
+
+Open **Integrations → Cloud Databases → Explore** to inspect a saved connection. KAAL discovers up to 200 user tables/views for PostgreSQL-compatible services or collections for MongoDB Atlas. Select **Grant read access** beside the exact dataset you want KAAL to use. The row shows a read-only grant; use **Preview** for a bounded sample (maximum 50 records) or **Revoke** to remove the grant.
+
+The planner is given only `database.list_accessible` and `database.preview_dataset` when the owner has active grants. Both are read-only and accept a grant identifier rather than user-supplied SQL or MongoDB filters. These tools do not perform inserts, updates, deletes, DDL, arbitrary aggregation pipelines, exports, or bulk downloads. The configured database account should itself be read-only where possible.
+
+For MongoDB Atlas, KAAL validates the SRV host and SRV target DNS names before connecting and uses the MongoDB driver's TLS verification. For PostgreSQL-compatible hosts, KAAL validates public DNS, pins the connection to a validated address, and verifies TLS against the original hostname. Network egress filtering should still be configured on the KAAL host.

@@ -7,7 +7,7 @@ import { loadConfig } from "./config.js";
 const config = loadConfig();
 const db = createDatabase(config);
 const here = fileURLToPath(new URL(".", import.meta.url));
-const migrations = ["001_initial", "002_execution_engine", "003_google_oauth", "004_cloud_connections"];
+const migrations = ["001_initial", "002_execution_engine", "003_google_oauth", "004_cloud_connections", "005_database_dataset_grants"];
 
 try {
   await db`CREATE TABLE IF NOT EXISTS schema_migrations (version text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`;
