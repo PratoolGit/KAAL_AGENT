@@ -483,8 +483,10 @@ export function buildServer({ config, db }: AppDependencies): FastifyInstance {
       try {
         if (!config.google.encryptionKey) throw new Error("Integration encryption key is not configured.");
         const row = connection as { id: string; provider_id: string; secret_encrypted: string };
+        const providerId = CLOUD_DATABASE_PROVIDERS.find(provider => provider.id === row.provider_id)?.id;
+        if (!providerId) throw new Error("Saved database provider is no longer supported.");
         const uri = decryptSecret(row.secret_encrypted, config.google.encryptionKey, cloudConnectionAad(principal.workspaceId, row.id));
-        await probeCloudDatabaseConnection(row.provider_id, uri);
+        await probeCloudDatabaseConnection(providerId, uri);
         await db`UPDATE cloud_database_connections SET status = 'connected', last_tested_at = now(), last_error_code = NULL, updated_at = now() WHERE id = ${parsedId.data}::uuid`;
         return { success: true, data: { connected: true, status: "connected" } };
       } catch {
