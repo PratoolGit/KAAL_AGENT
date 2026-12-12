@@ -85,6 +85,9 @@ jobs:
           npm run typecheck
           npm test
 
+      - name: Generate KAAL native application icons
+        run: npm run tauri --workspace @kaal/desktop -- icon src-tauri/icons/kaal.svg --output src-tauri/icons
+
       - name: Build native app and installer
         run: npm run desktop:build:windows
 
