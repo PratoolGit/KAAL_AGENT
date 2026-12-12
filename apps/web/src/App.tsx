@@ -263,7 +263,7 @@ function useVoiceControls(onTranscript: (text: string, live: boolean) => void, n
         return;
       }
       if (event.error === "aborted") return;
-      if (event.error === "not-allowed" || event.error === "service-not-allowed") {
+      if (liveRef.current) {
         liveRef.current = false;
         setLiveTalk(false);
       }
@@ -287,6 +287,10 @@ function useVoiceControls(onTranscript: (text: string, live: boolean) => void, n
       recognition.start();
     } catch (error) {
       recognitionRef.current = null;
+      if (continuous && liveRef.current) {
+        liveRef.current = false;
+        setLiveTalk(false);
+      }
       setPhaseSafe("idle");
       notify(error instanceof Error ? error.message : "Unable to start speech recognition.");
     }
@@ -335,13 +339,18 @@ function useVoiceControls(onTranscript: (text: string, live: boolean) => void, n
     if (liveRef.current && !recognitionRef.current && phaseRef.current !== "speaking") startListening(true);
   }, [startListening]);
 
-  const speak = useCallback((text: string, resumeAfter = false) => {
+  const speak = useCallback((text: string) => {
     if (!synthesisSupported) {
       notify("Text-to-speech is not available in this browser.");
       return false;
     }
     const cleanText = text.trim();
     if (!cleanText) return false;
+    if (liveRef.current && recognitionRef.current) {
+      setPhaseSafe("speaking");
+      recognitionRef.current.stop();
+      recognitionRef.current = null;
+    }
     window.speechSynthesis.cancel();
     const utterance = new SpeechSynthesisUtterance(cleanText);
     const selectedVoice = voices.find((voice) => voice.name === voiceName) ??
@@ -352,12 +361,12 @@ function useVoiceControls(onTranscript: (text: string, live: boolean) => void, n
     utterance.rate = rate;
     utterance.onstart = () => setPhaseSafe("speaking");
     utterance.onend = () => {
-      if (liveRef.current && resumeAfter) startListening(true);
-      else if (!liveRef.current) setPhaseSafe("idle");
+      if (liveRef.current) startListening(true);
+      else setPhaseSafe("idle");
     };
     utterance.onerror = () => {
-      if (liveRef.current && resumeAfter) startListening(true);
-      else if (!liveRef.current) setPhaseSafe("idle");
+      if (liveRef.current) startListening(true);
+      else setPhaseSafe("idle");
     };
     window.speechSynthesis.speak(utterance);
     return true;
@@ -423,11 +432,11 @@ function ChatPage({ api, connected, busy, setBusy, notify }: { api: ReturnType<t
       submitInFlightRef.current = false;
       if (fromLiveTalk) {
         if (voice.isLive()) {
-          const spoken = voice.speak(assistantReply || "I couldn't complete that request. Please try again.", true);
+          const spoken = voice.speak(assistantReply || "I couldn't complete that request. Please try again.");
           if (!spoken) voice.resume();
         }
       } else if (autoSpeak && assistantReply) {
-        voice.speak(assistantReply, false);
+        voice.speak(assistantReply);
       }
     }
   };
@@ -492,7 +501,7 @@ function ChatPage({ api, connected, busy, setBusy, notify }: { api: ReturnType<t
           {messages.map((message, index) => <div className={"message-row " + message.role} key={index + "-" + message.content.slice(0, 12)}>
             <div className="message-avatar">{message.role === "assistant" ? "Κ" : "P"}</div>
             <div className="message-content">
-              <div className="message-meta"><span>{message.role === "assistant" ? "KAAL" : "YOU"}</span>{message.role === "assistant" && voice.synthesisSupported ? <button type="button" className="message-speak" onClick={() => voice.speak(message.content, false)} title="Read this response aloud">▶ Listen</button> : null}</div>
+              <div className="message-meta"><span>{message.role === "assistant" ? "KAAL" : "YOU"}</span>{message.role === "assistant" && voice.synthesisSupported ? <button type="button" className="message-speak" onClick={() => voice.speak(message.content)} title="Read this response aloud">▶ Listen</button> : null}</div>
               <div className="message-text">{message.content}</div>
             </div>
           </div>)}
@@ -523,7 +532,7 @@ function ChatPage({ api, connected, busy, setBusy, notify }: { api: ReturnType<t
             <label><span>System voice</span><select value={voice.voiceName} onChange={(e) => voice.setVoiceName(e.target.value)}><option value="">Automatic voice</option>{voice.voices.map((item) => <option key={item.name + item.lang} value={item.name}>{item.name} · {item.lang}</option>)}</select></label>
             <label className="voice-rate-label"><span>Speaking speed <b>{voice.rate.toFixed(2)}×</b></span><input type="range" min="0.7" max="1.4" step="0.05" value={voice.rate} onChange={(e) => voice.setRate(Number(e.target.value))} /></label>
             <label className="voice-auto-toggle"><input type="checkbox" checked={autoSpeak} onChange={(e) => setAutoSpeak(e.target.checked)} /><span>Read text replies aloud automatically</span></label>
-            <button type="button" className="voice-test" onClick={() => voice.speak("Hello. I'm KAAL, your personal assistant. How can I help?", false)} disabled={!voice.synthesisSupported}>▶ Test voice</button>
+            <button type="button" className="voice-test" onClick={() => voice.speak("Hello. I'm KAAL, your personal assistant. How can I help?")} disabled={!voice.synthesisSupported}>▶ Test voice</button>
           </div>
           <p className="voice-footnote">{voice.recognitionSupported ? "Speech input uses your browser's speech service. Microphone access starts only when you activate voice." : "This browser does not expose speech recognition. Text chat and system voice playback remain available."} Replies are spoken using installed system voices.</p>
         </div>
