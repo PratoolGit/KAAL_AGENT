@@ -23,6 +23,7 @@ Each registry entry has a Zod input schema and an implementation in the trusted 
 5. The executor rechecks the registered capability and exact approval state.
 6. A tool result, checkpoint, step status, and event record are written to PostgreSQL.
 7. The task is recalculated as queued, awaiting approval, paused, failed, cancelled, or completed.
+8. When every step is complete, the worker stores a deterministic `tasks.result` report listing successful tool responses and adds a completion event to the timeline. The task detail UI shows this evidence alongside an explicit note that external state changes were not independently verified.
 
 Dependencies are resolved by step order; a step runs only after all declared prerequisite steps are completed. Dependencies that cannot be met automatically become blocked rather than left in an infinite queued state.
 
@@ -50,5 +51,5 @@ The worker runs with `npm run dev:worker` during local development and must shar
 - There is no general-purpose code interpreter, unrestricted shell, or arbitrary tool execution.
 - Cloud browser and Windows local steps remain manual until isolated runtimes are implemented.
 - Gmail, Calendar, Drive, WhatsApp outbound actions from agent plans, and other third-party connectors are not part of the generic tool registry.
-- Outputs are persisted as execution evidence for built-in tools; external side-effect verification remains future work.
+- A completed task records successful registered tool responses, not independent proof of external state changes. Tool-specific outcome verifiers remain future work.
 - The initial workspace capability grant list is a server-side alpha default. A full user-facing policy editor is not yet implemented.

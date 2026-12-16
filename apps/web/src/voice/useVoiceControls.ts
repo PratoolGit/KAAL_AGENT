@@ -2,7 +2,8 @@ import {useCallback,useEffect,useRef,useState} from "react";
 import {loadVoicePreferences,saveVoicePreferences} from "./preferences.js";
 import {getVoiceProviderRegistry} from "./registry.js";
 import {INITIAL_VOICE_SESSION,reduceVoiceSession} from "./session-machine.js";
-import type {RecognitionSession,VoicePreferences,VoiceSessionEvent,VoiceSessionState} from "./types.js";
+import type {VoiceSessionEvent} from "./session-machine.js";
+import type {RecognitionSession,VoicePreferences,VoiceSessionState} from "./types.js";
 export type {VoicePhase} from "./types.js";
 export function useVoiceControls(onTranscript:(text:string,live:boolean)=>void,notify:(message:string)=>void){
  const provider=getVoiceProviderRegistry().get("browser");

@@ -23,6 +23,60 @@ function safeJson(value: unknown): any {
   return JSON.parse(JSON.stringify(value ?? null));
 }
 
+export interface TaskCompletionEvidenceStep {
+  step_order: number;
+  title: string;
+  tool_id: string;
+  output: unknown;
+}
+
+export interface TaskCompletionResult {
+  schemaVersion: 1;
+  summary: string;
+  completedAt: string;
+  verification: {
+    status: "not_independently_verified";
+    message: string;
+  };
+  completedSteps: Array<{
+    stepOrder: number;
+    title: string;
+    toolId: string;
+    outputRecorded: boolean;
+  }>;
+}
+
+/**
+ * Build a deterministic completion report from persisted successful tool
+ * responses. This deliberately does not claim that an external side effect
+ * was independently verified.
+ */
+export function buildTaskCompletionResult(
+  steps: ReadonlyArray<TaskCompletionEvidenceStep>,
+  completedAt = new Date().toISOString()
+): TaskCompletionResult {
+  const completed = [...steps].sort((left, right) => left.step_order - right.step_order);
+  if (completed.length === 0 || completed.some(step => !step.tool_id)) {
+    throw new Error("A task cannot be marked complete without successful tool execution evidence.");
+  }
+  const count = completed.length;
+  return {
+    schemaVersion: 1,
+    summary: `All ${count} authorized tool ${count === 1 ? "step" : "steps"} returned successfully.`,
+    completedAt,
+    verification: {
+      status: "not_independently_verified",
+      message: "This confirms that every registered tool call returned successfully. KAAL has not independently verified any external state change or downstream effect."
+    },
+    completedSteps: completed.map(step => ({
+      stepOrder: step.step_order,
+      title: step.title,
+      toolId: step.tool_id,
+      outputRecorded: step.output !== null && step.output !== undefined
+    }))
+  };
+}
+
 export async function recoverInterruptedSteps(db: Database): Promise<{ requeued: number; failed: number }> {
   const stale = await db`
     SELECT s.id, s.task_id, s.tool_id, s.attempts, s.max_attempts, t.workspace_id
@@ -135,7 +189,53 @@ async function settleTask(db: Database, taskId: string): Promise<void> {
   } else if (c.manual > 0) {
     await db`UPDATE tasks SET status = 'paused', worker_id = NULL, pause_reason = 'Executable steps finished. Remaining steps require a manual capability or integration not enabled in this release.', updated_at = now() WHERE id = ${taskId}::uuid`;
   } else {
-    await db`UPDATE tasks SET status = 'completed', worker_id = NULL, pause_reason = NULL, completed_at = now(), updated_at = now() WHERE id = ${taskId}::uuid`;
+    await db.begin(async tx => {
+      const [currentTask] = await tx`SELECT status, cancel_requested_at, pause_requested_at FROM tasks WHERE id = ${taskId}::uuid FOR UPDATE`;
+      if (!currentTask) return;
+      const current = currentTask as { status: string; cancel_requested_at: string | null; pause_requested_at: string | null };
+      if (["completed", "failed", "cancelled", "expired"].includes(current.status) || current.cancel_requested_at || current.pause_requested_at) return;
+
+      // Recheck while holding the task lock so another worker cannot claim a
+      // new step between the earlier settlement counts and this completion.
+      const [latestCounts] = await tx`
+        SELECT
+          count(*) FILTER (WHERE status IN ('pending','approved','running') AND tool_id IS NOT NULL)::int AS executable,
+          count(*) FILTER (WHERE status = 'failed')::int AS failed,
+          count(*) FILTER (WHERE status IN ('manual_required','blocked'))::int AS manual,
+          count(*) FILTER (WHERE status = 'awaiting_approval')::int AS approvals
+        FROM task_steps WHERE task_id = ${taskId}::uuid
+      `;
+      const latest = latestCounts as { executable: number; failed: number; manual: number; approvals: number };
+      if (Number(latest.executable) || Number(latest.failed) || Number(latest.manual) || Number(latest.approvals)) return;
+
+      const rows = await tx`
+        SELECT id, step_order, title, tool_id, output
+        FROM task_steps
+        WHERE task_id = ${taskId}::uuid AND status = 'completed' AND tool_id IS NOT NULL
+        ORDER BY step_order
+      `;
+      if (!rows.length) {
+        await tx`UPDATE tasks SET status = 'failed', worker_id = NULL, pause_reason = 'No successful tool execution evidence was available to support completion.', updated_at = now() WHERE id = ${taskId}::uuid`;
+        return;
+      }
+      const evidence = rows.map(raw => {
+        const row = raw as { id: string; step_order: number; title: string; tool_id: string; output: unknown };
+        return { step_order: Number(row.step_order), title: row.title, tool_id: row.tool_id, output: row.output };
+      });
+      const result = buildTaskCompletionResult(evidence);
+      const updated = await tx`
+        UPDATE tasks
+        SET status = 'completed', result = ${tx.json(safeJson(result))}, worker_id = NULL,
+            pause_reason = NULL, completed_at = now(), updated_at = now()
+        WHERE id = ${taskId}::uuid AND status <> 'completed'
+        RETURNING id
+      `;
+      if (updated.length) {
+        const firstStep = rows[0] as { id: string };
+        await tx`INSERT INTO task_step_events (workspace_id, task_id, step_id, event_type, message, metadata)
+          VALUES (${workspaceId}::uuid, ${taskId}::uuid, ${firstStep.id}::uuid, 'task.completed', ${result.summary}, ${tx.json(safeJson(result.verification))})`;
+      }
+    });
   }
 }
 

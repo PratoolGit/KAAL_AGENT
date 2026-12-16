@@ -22,6 +22,7 @@
 | Tool registry | IMPLEMENTED | Zod input schemas, capability metadata, risk/approval flags, idempotency metadata |
 | Task execution worker | IMPLEMENTED | PostgreSQL row locks, leases, allowlisted tool execution, persisted outputs/checkpoints |
 | Task lifecycle controls | IMPLEMENTED | Run, pause, resume, cancel, safe retry, task events |
+| Task completion evidence | IMPLEMENTED | Deterministic `tasks.result` report listing successful tool steps and an explicit unverified-external-outcome caveat; shown in task details |
 | Recovery policy | IMPLEMENTED | Replay only idempotent tools; ambiguous non-idempotent steps fail for manual review |
 | Approval expiry | IMPLEMENTED | Expired approval blocks the step and pauses the task |
 | Approval records | IMPLEMENTED | Exact action hash, expiry, decision endpoint, audit metadata |
