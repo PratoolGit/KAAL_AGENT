@@ -19,6 +19,10 @@ describe("voice preferences",()=>{
   storage.setItem("kaal-voice-rate","0.9");storage.setItem("kaal-auto-speak","true");
   expect(loadVoicePreferences(storage)).toEqual({language:"hi-IN",voiceName:"Hindi Voice",rate:0.9,autoSpeak:true});
  });
+ it("migrates only legacy values that are present",()=>{
+  const storage=new MemoryStorage();storage.setItem("kaal-voice-language","it-IT");
+  expect(loadVoicePreferences(storage)).toEqual({...DEFAULT_VOICE_PREFERENCES,language:"it-IT"});
+ });
  it("normalizes invalid settings",()=>expect(normalizeVoicePreferences({language:"bad language!",voiceName:"x".repeat(200),rate:9,autoSpeak:"yes" as unknown as boolean})).toEqual(DEFAULT_VOICE_PREFERENCES));
  it("falls back safely when browser storage throws",()=>{
   const broken:PreferenceStorage={getItem:()=>{throw new Error("blocked");},setItem:()=>{throw new Error("quota");}};
