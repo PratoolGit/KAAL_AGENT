@@ -45,7 +45,8 @@
 - [x] Retain the first draft safely when the review pass is unavailable; never fail open on tool access.
 - [x] Deterministically revalidate dependency graphs, registered tool IDs, tool input schemas, risk, and approval requirements after review.
 - [ ] Dynamic replanning after verified step outcomes or recoverable failures.
-- [ ] Evidence-based completion summaries and user-facing outcome verification.
+- [x] Persist deterministic completion evidence and display it in task details, with explicit limits on what the evidence proves.
+- [ ] Tool-specific external outcome verifiers and final completion claims grounded in verified external state.
 - [ ] User-editable autonomy, memory retrieval, and review-depth controls.
 
 ## M5 — Intelligence and memory (foundation slice)
