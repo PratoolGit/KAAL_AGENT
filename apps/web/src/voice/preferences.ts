@@ -19,13 +19,15 @@ export function loadVoicePreferences(storage:PreferenceStorage|undefined=browser
  try{
   const raw=storage.getItem(VOICE_PREFERENCES_KEY);
   if(raw){const value:unknown=JSON.parse(raw);if(value&&typeof value==="object")return normalizeVoicePreferences(value as Partial<VoicePreferences>);}
-  const rate=Number(storage.getItem(LEGACY_KEYS.rate));
-  return normalizeVoicePreferences({
-   language:storage.getItem(LEGACY_KEYS.language)??undefined,
-   voiceName:storage.getItem(LEGACY_KEYS.voiceName)??undefined,
-   rate:Number.isFinite(rate)&&rate>0?rate:undefined,
-   autoSpeak:storage.getItem(LEGACY_KEYS.autoSpeak)==="true"
-  });
+  const legacy:Partial<VoicePreferences>={autoSpeak:storage.getItem(LEGACY_KEYS.autoSpeak)==="true"};
+  const language=storage.getItem(LEGACY_KEYS.language);
+  if(language!==null)legacy.language=language;
+  const voiceName=storage.getItem(LEGACY_KEYS.voiceName);
+  if(voiceName!==null)legacy.voiceName=voiceName;
+  const rawRate=storage.getItem(LEGACY_KEYS.rate);
+  const rate=rawRate===null?Number.NaN:Number(rawRate);
+  if(Number.isFinite(rate)&&rate>0)legacy.rate=rate;
+  return normalizeVoicePreferences(legacy);
  }catch{return {...DEFAULT_VOICE_PREFERENCES};}
 }
 export function saveVoicePreferences(preferences:VoicePreferences,storage:PreferenceStorage|undefined=browserStorage()):boolean{
