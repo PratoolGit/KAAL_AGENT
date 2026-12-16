@@ -36,6 +36,15 @@ Automatic selection currently uses enabled/configured state, required JSON capab
 
 Fallback is limited to generation requests, which are read-only. The router does not retry side-effecting tool calls. It records the selected provider/model, latency, token usage when returned, and whether fallback occurred.
 
+
+## Voice provider architecture
+
+The web client consumes voice capabilities through a provider registry rather than binding the chat component to browser APIs. Each provider exposes independent speech-to-text and text-to-speech adapters with capability detection. The initial browser provider wraps Web Speech recognition and system speech synthesis. This permits a future streaming or native provider to be registered without changing the persisted chat API.
+
+The voice session reducer owns the UI lifecycle (idle, listening, thinking, speaking, transcript captured, unsupported). Live talk is currently half-duplex: recognition is stopped before speech output and restarted only while the live session remains active. Voice preferences are validated and stored as a single profile object, with migration from the original individual local-storage keys.
+
+The browser adapter is a compatibility baseline, not a real-time audio transport. It does not provide native microphone selection, reliable offline recognition, acoustic echo cancellation guarantees, or full-duplex barge-in. Those capabilities require a future platform-specific or streaming provider and explicit device tests.
+
 ## Memory
 
 PostgreSQL stores structured memories with workspace and user ownership, category, provenance, importance, expiry, and timestamps. A generated `tsvector` plus GIN index provides full-text search, with substring fallback. Retrieved memories are injected into the assistant system context. Memory is not automatically extracted from arbitrary conversations in this release; users create and delete persistent memories explicitly.

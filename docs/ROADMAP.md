@@ -91,8 +91,13 @@
 
 ## M10 — Voice
 
-- [ ] Speech-to-text and text-to-speech providers.
-- [ ] Voice selection, streaming, interruption, and opt-in wake word.
+- [x] Browser-native speech-to-text and system text-to-speech baseline.
+- [x] Voice provider adapter contracts and registry with independent STT/TTS capability detection.
+- [x] Deterministic voice session state machine for push-to-talk and half-duplex live talk.
+- [x] Persistent, validated voice preferences with migration from the initial voice UI keys.
+- [ ] Genuine low-latency streaming audio provider and server-side session orchestration.
+- [ ] Native Windows audio-device discovery/routing and microphone selection.
+- [ ] Streaming interruption/barge-in, wake-word activation, and on-device VAD.
 
 ## M11 — Windows
 

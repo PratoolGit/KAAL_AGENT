@@ -1,29 +1,36 @@
-# KAAL voice controls
+# KAAL voice subsystem
 
-KAAL's first voice interface is implemented in the chat screen and is designed to work without an additional speech-provider API key.
+KAAL uses a provider-adapter boundary rather than implementing browser audio directly in the chat component.
 
-## Modes
+## Current provider
 
-- **Voice input / push-to-talk:** activates speech recognition after the user presses the microphone control. A final transcript is inserted into the composer for review and editing; it is not sent automatically.
-- **Live talk:** activates continuous speech recognition. Each final utterance is sent through the normal KAAL chat endpoint. KAAL reads the reply using a system voice and resumes listening for the next turn. Use **End live talk** to stop recognition and cancel speech output.
-- **Read aloud:** assistant messages include a Listen control. The voice panel also provides a test phrase and an optional setting to read normal text-chat replies aloud automatically.
+The default provider is Browser and system speech:
 
-## Preferences
+- Speech-to-text: Web Speech SpeechRecognition / webkitSpeechRecognition, where exposed by the browser or desktop WebView.
+- Text-to-speech: Web Speech speechSynthesis with installed system voices.
+- STT and TTS capabilities are detected independently. A browser can offer speech playback while speech recognition is unavailable.
+- Microphone recognition starts only after an explicit user action.
 
-Speech language, system voice, speech rate, and automatic reply playback are stored in the current browser profile. Supported recognition language selections include English (India), Hindi (India), English (US), and English (UK). Actual available voices are supplied by the operating system or browser.
+The provider registry is the extension point for future streaming or native providers. Adapter contracts live in apps/web/src/voice/types.ts.
 
-## Browser and privacy behaviour
+## Voice lifecycle
 
-- Microphone capture is initiated only from a user action. KAAL does not open the microphone automatically on page load.
-- Speech recognition uses the browser's SpeechRecognition / webkitSpeechRecognition implementation when exposed. Browser vendors may process recognition audio through their speech service; this implementation does not upload microphone recordings to KAAL's API.
-- Speech output uses the Web Speech speechSynthesis interface and installed system voices. No audio is uploaded for text-to-speech.
-- Speech recognition availability varies by browser and embedded WebView. When it is unavailable, typed chat and speech playback remain available; the UI reports the limitation rather than silently pretending to listen.
-- Live talk is half-duplex: KAAL pauses listening while it speaks a reply, then starts listening again. This avoids the assistant's own audio being immediately re-transcribed as user speech.
-- This is a browser-native voice milestone, not yet a dedicated low-latency streaming audio model. It does not provide wake-word activation, full-duplex interruption, or server-side audio transcription.
+session-machine.ts defines deterministic transitions for push-to-talk and live talk. Live talk follows: listen, transcribe, send through the existing KAAL chat API, wait for the assistant response, speak the response, and resume listening while the live session remains active.
 
-## Troubleshooting
+Recognition is stopped before output speech to reduce self-transcription. Stopping a session cancels recognition and speech playback and clears pending recognition restarts.
 
-1. Use a current Chromium-based browser and allow microphone access for the KAAL origin.
-2. Check that a microphone is selected and available in Windows privacy settings.
-3. Install or enable a system speech voice if the voice selector is empty.
-4. If speech recognition is not exposed inside the desktop WebView, use the browser version for voice input while continuing to use the desktop app for typed chat and TTS.
+## Preferences and migration
+
+Preferences are stored as one validated object in kaal-voice-preferences. The previous keys kaal-voice-language, kaal-voice-name, kaal-voice-rate, and kaal-auto-speak are read for backward compatibility and then migrated on the next preference save. Invalid or unavailable local storage falls back to safe defaults without blocking chat.
+
+## Privacy and limitations
+
+- No microphone is activated automatically at startup.
+- Browser speech recognition may send audio to a vendor speech service. KAAL's own API does not receive raw microphone recordings from this adapter.
+- Speech synthesis uses system voices; this adapter does not upload response text to a KAAL TTS endpoint.
+- The browser adapter does not expose reliable microphone selection, native device routing, wake-word activation, guaranteed acoustic echo cancellation, true full-duplex interruption, or low-latency streaming audio.
+- A future real-time provider can be registered without changing the chat endpoint or session state model. Provider credentials must remain server-side or in a separately approved secure client flow.
+
+## Tests
+
+npm test --workspace @kaal/web exercises preference validation/migration and the voice session state machine. These automated tests do not replace microphone and speaker testing on actual Windows hardware.

@@ -37,6 +37,7 @@
 | Gmail connector | IMPLEMENTED | Search/snippet retrieval, approval-gated draft creation and sending via fixed Gmail API endpoints |
 | Calendar connector | IMPLEMENTED | Primary calendar event listing and approval-gated timed event creation |
 | Web UI | IMPLEMENTED | React pages for chat, tasks, approvals, memory, integrations, devices, settings, cloud database connections, and Drive search |
+| Voice subsystem foundation | IMPLEMENTED | Browser STT/TTS provider adapter registry, independently detected capabilities, testable session state machine, voice preference migration and persistence; genuine streaming/native audio remains planned |
 | Permission policy package | IMPLEMENTED | Grant checks, read-only checks, high-risk approval requirement, shell denial |
 
 ## Not implemented yet
@@ -47,7 +48,7 @@
 - Isolated cloud browser worker.
 - Windows local computer-action runtime, Windows service/background mode, code-signing certificate ownership, SmartScreen reputation accumulation, and native installer runtime verification on physical end-user Windows hardware. Device pairing remains protocol groundwork only.
 - Android application.
-- Voice and wake-word subsystem.
+- Low-latency streaming voice provider, native Windows audio-device routing, wake-word activation, and full-duplex interruption. The browser-native voice baseline and its provider/session architecture are implemented but are not a native or production streaming voice stack.
 - Plugin/MCP/skills runtime and sandbox.
 - Automatic memory extraction, embeddings/vector search, advanced semantic ranking.
 - WebSocket event replay, streaming responses, file uploads, notification service.

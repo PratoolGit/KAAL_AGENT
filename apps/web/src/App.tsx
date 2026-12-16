@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { useVoiceControls } from "./voice/useVoiceControls.js";
 
 type Page = "chat" | "tasks" | "approvals" | "memory" | "integrations" | "devices" | "settings";
 type Message = { role: "user" | "assistant"; content: string };
@@ -160,226 +161,6 @@ function PageHeading({ eyebrow, title, subtitle, action }: { eyebrow: string; ti
 }
 
 
-type VoicePhase = "idle" | "listening" | "thinking" | "speaking" | "transcribed" | "unsupported";
-type SpeechRecognitionResultLike = { isFinal: boolean; 0?: { transcript?: string } };
-type SpeechRecognitionEventLike = { resultIndex: number; results: ArrayLike<SpeechRecognitionResultLike> };
-type SpeechRecognitionLike = {
-  lang: string;
-  continuous: boolean;
-  interimResults: boolean;
-  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
-  onerror: ((event: { error: string }) => void) | null;
-  onend: (() => void) | null;
-  start: () => void;
-  stop: () => void;
-  abort: () => void;
-};
-type SpeechRecognitionConstructor = new () => SpeechRecognitionLike;
-type SpeechWindow = Window & { SpeechRecognition?: SpeechRecognitionConstructor; webkitSpeechRecognition?: SpeechRecognitionConstructor };
-
-function useVoiceControls(onTranscript: (text: string, live: boolean) => void, notify: (message: string) => void) {
-  const [phase, setPhase] = useState<VoicePhase>("idle");
-  const [liveTalk, setLiveTalk] = useState(false);
-  const [interimTranscript, setInterimTranscript] = useState("");
-  const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
-  const [voiceName, setVoiceName] = useState("");
-  const [language, setLanguage] = useState("en-IN");
-  const [rate, setRate] = useState(1);
-  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
-  const liveRef = useRef(false);
-  const phaseRef = useRef<VoicePhase>("idle");
-  const transcriptRef = useRef(onTranscript);
-  transcriptRef.current = onTranscript;
-
-  const setPhaseSafe = (next: VoicePhase) => {
-    phaseRef.current = next;
-    setPhase(next);
-  };
-  const recognitionSupported = typeof window !== "undefined" &&
-    Boolean((window as SpeechWindow).SpeechRecognition || (window as SpeechWindow).webkitSpeechRecognition);
-  const synthesisSupported = typeof window !== "undefined" && "speechSynthesis" in window;
-
-  useEffect(() => {
-    const savedLanguage = window.localStorage.getItem("kaal-voice-language");
-    const savedVoice = window.localStorage.getItem("kaal-voice-name");
-    const savedRate = Number(window.localStorage.getItem("kaal-voice-rate"));
-    if (savedLanguage) setLanguage(savedLanguage);
-    if (savedVoice) setVoiceName(savedVoice);
-    if (Number.isFinite(savedRate) && savedRate >= 0.7 && savedRate <= 1.4) setRate(savedRate);
-  }, []);
-
-  useEffect(() => {
-    window.localStorage.setItem("kaal-voice-language", language);
-    window.localStorage.setItem("kaal-voice-name", voiceName);
-    window.localStorage.setItem("kaal-voice-rate", String(rate));
-  }, [language, voiceName, rate]);
-
-  useEffect(() => {
-    if (!synthesisSupported) return;
-    const updateVoices = () => setVoices(window.speechSynthesis.getVoices());
-    updateVoices();
-    window.speechSynthesis.onvoiceschanged = updateVoices;
-    return () => { window.speechSynthesis.onvoiceschanged = null; };
-  }, [synthesisSupported]);
-
-  const startListening = useCallback((continuous: boolean) => {
-    const speechWindow = window as SpeechWindow;
-    const Recognition = speechWindow.SpeechRecognition ?? speechWindow.webkitSpeechRecognition;
-    if (!Recognition) {
-      setPhaseSafe("unsupported");
-      notify("Speech recognition is not available in this browser. You can still type and use voice playback.");
-      return;
-    }
-    if (recognitionRef.current) return;
-    const recognition = new Recognition();
-    recognition.lang = language;
-    recognition.continuous = continuous;
-    recognition.interimResults = true;
-    recognition.onresult = (event) => {
-      let finalText = "";
-      let interimText = "";
-      for (let index = event.resultIndex; index < event.results.length; index += 1) {
-        const item = event.results[index];
-        const text = item?.[0]?.transcript?.trim() ?? "";
-        if (item?.isFinal && text) finalText += (finalText ? " " : "") + text;
-        else if (text) interimText += (interimText ? " " : "") + text;
-      }
-      setInterimTranscript(interimText);
-      if (!finalText) return;
-      setInterimTranscript("");
-      if (liveRef.current) {
-        setPhaseSafe("thinking");
-        recognition.stop();
-        transcriptRef.current(finalText, true);
-      } else {
-        setPhaseSafe("transcribed");
-        recognition.stop();
-        transcriptRef.current(finalText, false);
-      }
-    };
-    recognition.onerror = (event) => {
-      if (event.error === "no-speech" && liveRef.current) {
-        setPhaseSafe("listening");
-        return;
-      }
-      if (event.error === "aborted") return;
-      if (liveRef.current) {
-        liveRef.current = false;
-        setLiveTalk(false);
-      }
-      setPhaseSafe("idle");
-      notify("Microphone or speech service error: " + event.error);
-    };
-    recognition.onend = () => {
-      if (recognitionRef.current === recognition) recognitionRef.current = null;
-      if (liveRef.current && phaseRef.current === "listening") {
-        window.setTimeout(() => {
-          if (liveRef.current && phaseRef.current === "listening" && !recognitionRef.current) startListening(true);
-        }, 300);
-      } else if (phaseRef.current === "listening" || phaseRef.current === "transcribed") {
-        setPhaseSafe("idle");
-      }
-    };
-    recognitionRef.current = recognition;
-    setInterimTranscript("");
-    setPhaseSafe("listening");
-    try {
-      recognition.start();
-    } catch (error) {
-      recognitionRef.current = null;
-      if (continuous && liveRef.current) {
-        liveRef.current = false;
-        setLiveTalk(false);
-      }
-      setPhaseSafe("idle");
-      notify(error instanceof Error ? error.message : "Unable to start speech recognition.");
-    }
-  }, [language, notify]);
-
-  const startLive = useCallback(() => {
-    if (!recognitionSupported) {
-      setPhaseSafe("unsupported");
-      notify("Live speech recognition is not supported by this browser.");
-      return;
-    }
-    if (liveRef.current) return;
-    liveRef.current = true;
-    setLiveTalk(true);
-    startListening(true);
-  }, [recognitionSupported, notify, startListening]);
-
-  const stopLive = useCallback(() => {
-    liveRef.current = false;
-    setLiveTalk(false);
-    recognitionRef.current?.abort();
-    recognitionRef.current = null;
-    if (synthesisSupported) window.speechSynthesis.cancel();
-    setInterimTranscript("");
-    setPhaseSafe("idle");
-  }, [synthesisSupported]);
-
-  const startPushToTalk = useCallback(() => {
-    if (liveRef.current) return;
-    if (phaseRef.current === "listening") {
-      recognitionRef.current?.stop();
-      recognitionRef.current = null;
-      setPhaseSafe("idle");
-      setInterimTranscript("");
-      return;
-    }
-    if (!recognitionSupported) {
-      setPhaseSafe("unsupported");
-      notify("Speech recognition is not supported by this browser.");
-      return;
-    }
-    startListening(false);
-  }, [recognitionSupported, notify, startListening]);
-
-  const resume = useCallback(() => {
-    if (liveRef.current && !recognitionRef.current && phaseRef.current !== "speaking") startListening(true);
-  }, [startListening]);
-
-  const speak = useCallback((text: string) => {
-    if (!synthesisSupported) {
-      notify("Text-to-speech is not available in this browser.");
-      return false;
-    }
-    const cleanText = text.trim();
-    if (!cleanText) return false;
-    if (liveRef.current && recognitionRef.current) {
-      setPhaseSafe("speaking");
-      recognitionRef.current.stop();
-      recognitionRef.current = null;
-    }
-    window.speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(cleanText);
-    const selectedVoice = voices.find((voice) => voice.name === voiceName) ??
-      voices.find((voice) => voice.lang.toLowerCase() === language.toLowerCase()) ??
-      voices.find((voice) => voice.lang.toLowerCase().startsWith(language.slice(0, 2).toLowerCase()));
-    if (selectedVoice) utterance.voice = selectedVoice;
-    utterance.lang = selectedVoice?.lang ?? language;
-    utterance.rate = rate;
-    utterance.onstart = () => setPhaseSafe("speaking");
-    utterance.onend = () => {
-      if (liveRef.current) startListening(true);
-      else setPhaseSafe("idle");
-    };
-    utterance.onerror = () => {
-      if (liveRef.current) startListening(true);
-      else setPhaseSafe("idle");
-    };
-    window.speechSynthesis.speak(utterance);
-    return true;
-  }, [synthesisSupported, voices, voiceName, language, rate, notify, startListening]);
-
-  return {
-    phase, liveTalk, interimTranscript, voices, voiceName, setVoiceName, language, setLanguage, rate, setRate,
-    recognitionSupported, synthesisSupported, startLive, stopLive, startPushToTalk, speak, resume,
-    isLive: () => liveRef.current
-  };
-}
-
-
 function ChatPage({ api, connected, busy, setBusy, notify }: { api: ReturnType<typeof useKaalApi>; connected: boolean; busy: boolean; setBusy: (v: boolean) => void; notify: (v: string) => void }) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [conversationId, setConversationId] = useState("");
@@ -388,7 +169,6 @@ function ChatPage({ api, connected, busy, setBusy, notify }: { api: ReturnType<t
   const [providerName, setProviderName] = useState("Automatic model selection");
   const [history, setHistory] = useState<Array<{ id: string; title: string }>>([]);
   const [showHistory, setShowHistory] = useState(false);
-  const [autoSpeak, setAutoSpeak] = useState(false);
   const submitInFlightRef = useRef(false);
   const submitMessageRef = useRef<(content: string, fromLiveTalk: boolean) => Promise<void>>(async () => undefined);
   const voice = useVoiceControls((text, live) => {
@@ -400,12 +180,6 @@ function ChatPage({ api, connected, busy, setBusy, notify }: { api: ReturnType<t
     }
   }, notify);
 
-  useEffect(() => {
-    setAutoSpeak(window.localStorage.getItem("kaal-auto-speak") === "true");
-  }, []);
-  useEffect(() => {
-    window.localStorage.setItem("kaal-auto-speak", String(autoSpeak));
-  }, [autoSpeak]);
 
   const submitMessage = async (rawContent: string, fromLiveTalk = false) => {
     const content = rawContent.trim();
@@ -435,7 +209,7 @@ function ChatPage({ api, connected, busy, setBusy, notify }: { api: ReturnType<t
           const spoken = voice.speak(assistantReply || "I couldn't complete that request. Please try again.");
           if (!spoken) voice.resume();
         }
-      } else if (autoSpeak && assistantReply) {
+      } else if (voice.autoSpeak && assistantReply) {
         voice.speak(assistantReply);
       }
     }
@@ -531,7 +305,7 @@ function ChatPage({ api, connected, busy, setBusy, notify }: { api: ReturnType<t
             <label><span>Speech language</span><select value={voice.language} onChange={(e) => voice.setLanguage(e.target.value)}><option value="en-IN">English · India</option><option value="hi-IN">Hindi · India</option><option value="en-US">English · US</option><option value="en-GB">English · UK</option></select></label>
             <label><span>System voice</span><select value={voice.voiceName} onChange={(e) => voice.setVoiceName(e.target.value)}><option value="">Automatic voice</option>{voice.voices.map((item) => <option key={item.name + item.lang} value={item.name}>{item.name} · {item.lang}</option>)}</select></label>
             <label className="voice-rate-label"><span>Speaking speed <b>{voice.rate.toFixed(2)}×</b></span><input type="range" min="0.7" max="1.4" step="0.05" value={voice.rate} onChange={(e) => voice.setRate(Number(e.target.value))} /></label>
-            <label className="voice-auto-toggle"><input type="checkbox" checked={autoSpeak} onChange={(e) => setAutoSpeak(e.target.checked)} /><span>Read text replies aloud automatically</span></label>
+            <label className="voice-auto-toggle"><input type="checkbox" checked={voice.autoSpeak} onChange={(e) => voice.setAutoSpeak(e.target.checked)} /><span>Read text replies aloud automatically</span></label>
             <button type="button" className="voice-test" onClick={() => voice.speak("Hello. I'm KAAL, your personal assistant. How can I help?")} disabled={!voice.synthesisSupported}>▶ Test voice</button>
           </div>
           <p className="voice-footnote">{voice.recognitionSupported ? "Speech input uses your browser's speech service. Microphone access starts only when you activate voice." : "This browser does not expose speech recognition. Text chat and system voice playback remain available."} Replies are spoken using installed system voices.</p>
