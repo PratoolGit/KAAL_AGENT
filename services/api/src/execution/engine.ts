@@ -225,7 +225,7 @@ async function settleTask(db: Database, taskId: string): Promise<void> {
       const result = buildTaskCompletionResult(evidence);
       const updated = await tx`
         UPDATE tasks
-        SET status = 'completed', result = ${tx.json(result)}, worker_id = NULL,
+        SET status = 'completed', result = ${tx.json(safeJson(result))}, worker_id = NULL,
             pause_reason = NULL, completed_at = now(), updated_at = now()
         WHERE id = ${taskId}::uuid AND status <> 'completed'
         RETURNING id
@@ -233,7 +233,7 @@ async function settleTask(db: Database, taskId: string): Promise<void> {
       if (updated.length) {
         const firstStep = rows[0] as { id: string };
         await tx`INSERT INTO task_step_events (workspace_id, task_id, step_id, event_type, message, metadata)
-          VALUES (${workspaceId}::uuid, ${taskId}::uuid, ${firstStep.id}::uuid, 'task.completed', ${result.summary}, ${tx.json(result.verification)})`;
+          VALUES (${workspaceId}::uuid, ${taskId}::uuid, ${firstStep.id}::uuid, 'task.completed', ${result.summary}, ${tx.json(safeJson(result.verification))})`;
       }
     });
   }
