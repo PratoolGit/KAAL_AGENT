@@ -1,6 +1,7 @@
 import {useCallback,useEffect,useMemo,useRef,useState} from "react";
 import {createMicrophoneMonitor,listAudioDevices,requestMicrophoneAccess,type MicrophoneMonitor} from "./audio.js";
 import {createVoiceTurnController,type VoiceTurnController} from "./conversation.js";
+import {listNativeAudioDevices} from "./desktop-devices.js";
 import {loadVoicePreferences,saveVoicePreferences} from "./preferences.js";
 import {getVoiceProviderRegistry} from "./registry.js";
 import {INITIAL_VOICE_SESSION,reduceVoiceSession} from "./session-machine.js";
@@ -36,6 +37,8 @@ export function useVoiceControls(
  const [finalTranscript,setFinalTranscript]=useState("");
  const [permission,setPermission]=useState<VoicePermission>("unknown");
  const [devices,setDevices]=useState<VoiceDeviceList>(EMPTY_DEVICES);
+ const [nativeDevices,setNativeDevices]=useState<VoiceDeviceList|null>(null);
+ const [nativeAudioHost,setNativeAudioHost]=useState("");
  const recognitionRef=useRef<RecognitionSession|null>(null);
  const restartTimerRef=useRef<number|null>(null);
  const bargeTimerRef=useRef<number|null>(null);
@@ -79,7 +82,13 @@ export function useVoiceControls(
 
  useEffect(()=>{setVoices(provider.tts.getVoices());return provider.tts.subscribeVoices(setVoices);},[provider]);
  useEffect(()=>{saveVoicePreferences(preferences);},[preferences]);
- const refreshDevices=useCallback(async()=>{setDevices(await listAudioDevices());},[]);
+ const refreshDevices=useCallback(async()=>{
+  const browserDevices=listAudioDevices();
+  const native=await listNativeAudioDevices();
+  setNativeDevices(native?.devices??null);
+  setNativeAudioHost(native?.host??"");
+  setDevices(await browserDevices);
+ },[]);
  useEffect(()=>{void refreshDevices();},[refreshDevices]);
 
  const updatePreference=useCallback(<K extends keyof VoicePreferences>(key:K,value:VoicePreferences[K])=>{
@@ -340,7 +349,7 @@ export function useVoiceControls(
   rate:preferences.rate,setRate,autoSpeak:preferences.autoSpeak,setAutoSpeak,
   providerId:provider.id,setProviderId,bargeIn:preferences.bargeIn,setBargeIn,
   microphoneId:preferences.microphoneId,setMicrophoneId,speakerId:preferences.speakerId,setSpeakerId,
-  devices,refreshDevices,requestMicrophone,permission,microphoneSelectable,speakerSelectable,
+  devices,nativeDevices,nativeAudioHost,refreshDevices,requestMicrophone,permission,microphoneSelectable,speakerSelectable,
   recognitionSupported:provider.stt.isSupported(),synthesisSupported:provider.tts.isSupported(),
   providerLabel:provider.label,startLive,stopLive,startPushToTalk,speak,stopSpeaking,cancelTurn,dismissError,resume,
   isLive:()=>sessionRef.current.live

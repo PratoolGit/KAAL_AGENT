@@ -97,7 +97,8 @@
 - [x] Deterministic voice session state machine for push-to-talk and half-duplex live talk.
 - [x] Persistent, validated voice preferences with migration from the initial voice UI keys.
 - [ ] Genuine low-latency streaming audio provider and server-side session orchestration.
-- [ ] Native Windows audio-device discovery/routing and microphone selection.
+- [x] Native Windows audio-device discovery in the desktop shell (read-only inventory).
+- [ ] Native audio capture/routing and microphone selection.
 - [x] Energy-based voice activity detection, opt-in barge-in interruption, and automatic listening resumption.
 - [ ] Wake-word activation and guaranteed full-duplex streaming interruption.
 

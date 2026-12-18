@@ -3,6 +3,7 @@
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine;
 use rand::RngCore;
+use serde::Serialize;
 use serde_json::json;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -196,9 +197,102 @@ fn configure_ai_provider(
     Ok(format!("{name} configured. KAAL is restarting its local services."))
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AudioDeviceInfo {
+    device_id: String,
+    label: String,
+    kind: String,
+    is_default: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AudioDeviceList {
+    inputs: Vec<AudioDeviceInfo>,
+    outputs: Vec<AudioDeviceInfo>,
+    host: String,
+    native: bool,
+}
+
+#[cfg(windows)]
+fn collect_audio_devices<I>(devices: I, kind: &str, default_id: Option<&cpal::DeviceId>) -> Vec<AudioDeviceInfo>
+where
+    I: Iterator<Item = cpal::Device>,
+{
+    use cpal::traits::DeviceTrait;
+
+    let mut seen = std::collections::HashSet::new();
+    let mut collected = Vec::new();
+    for device in devices {
+        let Ok(id) = device.id() else { continue };
+        let device_id = id.to_string();
+        if device_id.is_empty() || !seen.insert(device_id.clone()) {
+            continue;
+        }
+        let Ok(description) = device.description() else { continue };
+        let label = description.name().trim().to_string();
+        if label.is_empty() {
+            continue;
+        }
+        collected.push(AudioDeviceInfo {
+            is_default: default_id.map(|value| value == &id).unwrap_or(false),
+            device_id,
+            label,
+            kind: kind.to_string(),
+        });
+    }
+    collected
+}
+
+#[cfg(windows)]
+fn audio_device_snapshot() -> AudioDeviceList {
+    use cpal::traits::HostTrait;
+
+    let host = cpal::default_host();
+    let default_input = host.default_input_device().and_then(|device| device.id().ok());
+    let default_output = host.default_output_device().and_then(|device| device.id().ok());
+    let inputs = host
+        .input_devices()
+        .map(|devices| collect_audio_devices(devices, "audioinput", default_input.as_ref()))
+        .unwrap_or_default();
+    let outputs = host
+        .output_devices()
+        .map(|devices| collect_audio_devices(devices, "audiooutput", default_output.as_ref()))
+        .unwrap_or_default();
+
+    AudioDeviceList {
+        inputs,
+        outputs,
+        host: format!("{:?}", host.id()),
+        native: true,
+    }
+}
+
+#[cfg(not(windows))]
+fn audio_device_snapshot() -> AudioDeviceList {
+    AudioDeviceList {
+        inputs: Vec::new(),
+        outputs: Vec::new(),
+        host: "unsupported".to_string(),
+        native: false,
+    }
+}
+
+/// Read-only device inventory. Enumeration failures return an empty list so a
+/// machine without audio hardware can still open the voice settings.
+#[tauri::command]
+fn list_audio_devices() -> AudioDeviceList {
+    audio_device_snapshot()
+}
+
 fn main() {
     let app = tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![get_bootstrap_token, configure_ai_provider])
+        .invoke_handler(tauri::generate_handler![
+            get_bootstrap_token,
+            configure_ai_provider,
+            list_audio_devices
+        ])
         .setup(|app| {
             let data_dir = app.path().app_data_dir().map_err(|e| {
                 std::io::Error::new(std::io::ErrorKind::Other, format!("Cannot locate KAAL app data: {e}"))
