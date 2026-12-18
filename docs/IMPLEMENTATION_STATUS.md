@@ -39,7 +39,7 @@
 | Gmail connector | IMPLEMENTED | Search/snippet retrieval, approval-gated draft creation and sending via fixed Gmail API endpoints |
 | Calendar connector | IMPLEMENTED | Primary calendar event listing and approval-gated timed event creation |
 | Web UI | IMPLEMENTED | React pages for chat, tasks, approvals, memory, integrations, devices, settings, cloud database connections, and Drive search |
-| Voice subsystem foundation | IMPLEMENTED | Browser STT/TTS provider adapter registry with independently detected capabilities, session state machine, preference migration, energy-based voice activity detection, opt-in barge-in interruption, cancellable turn orchestration with timeout and retry, provider/microphone selection, and live transcript; verified by automated web unit tests with fake audio devices |
+| Voice subsystem foundation | IMPLEMENTED | Browser STT/TTS provider adapter registry with independently detected capabilities, session state machine, preference migration, energy-based voice activity detection, opt-in barge-in interruption, cancellable turn orchestration with timeout and retry, capability-aware provider fallback, provider/microphone selection, and live transcript; verified by unit and jsdom hook tests with fake audio devices |
 | Permission policy package | IMPLEMENTED | Grant checks, read-only checks, high-risk approval requirement, shell denial |
 
 ## Not implemented yet

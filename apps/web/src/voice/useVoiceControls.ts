@@ -29,10 +29,11 @@ export function useVoiceControls(
  const [session,setSession]=useState<VoiceSessionState>(()=>({...INITIAL_VOICE_SESSION}));
  const sessionRef=useRef(session);
  const [preferences,setPreferences]=useState<VoicePreferences>(()=>loadVoicePreferences());
- const provider=useMemo(()=>registry.get(preferences.providerId)??registry.get("browser")??null,[registry,preferences.providerId]);
- if(!provider)throw new Error("No voice provider is registered.");
+ const sttProvider=useMemo(()=>registry.resolve(preferences.providerId,"stt")??null,[registry,preferences.providerId]);
+ const ttsProvider=useMemo(()=>registry.resolve(preferences.providerId,"tts")??null,[registry,preferences.providerId]);
+ if(!sttProvider||!ttsProvider)throw new Error("No voice provider is registered.");
  const providers=useMemo<VoiceProviderSummary[]>(()=>registry.list(),[registry]);
- const [voices,setVoices]=useState<SpeechSynthesisVoice[]>(()=>provider.tts.getVoices());
+ const [voices,setVoices]=useState<SpeechSynthesisVoice[]>(()=>ttsProvider.tts.getVoices());
  const [interimTranscript,setInterimTranscript]=useState("");
  const [finalTranscript,setFinalTranscript]=useState("");
  const [permission,setPermission]=useState<VoicePermission>("unknown");
@@ -80,7 +81,7 @@ export function useVoiceControls(
  },[]);
  transitionRef.current=transition;
 
- useEffect(()=>{setVoices(provider.tts.getVoices());return provider.tts.subscribeVoices(setVoices);},[provider]);
+ useEffect(()=>{setVoices(ttsProvider.tts.getVoices());return ttsProvider.tts.subscribeVoices(setVoices);},[ttsProvider]);
  useEffect(()=>{saveVoicePreferences(preferences);},[preferences]);
  const refreshDevices=useCallback(async()=>{
   const browserDevices=listAudioDevices();
@@ -106,7 +107,7 @@ export function useVoiceControls(
   if(recognitionRef.current)return;
   let handle:RecognitionSession|null=null;
   try{
-   handle=provider.stt.start({language:preferences.language,continuous,interimResults:true},{
+   handle=sttProvider.stt.start({language:preferences.language,continuous,interimResults:true},{
     onResult:result=>{
      let snapshot=utteranceRef.current.snapshot();
      if(result.finalText.trim())snapshot=utteranceRef.current.push({text:result.finalText,final:true});
@@ -152,7 +153,7 @@ export function useVoiceControls(
    const message=error instanceof Error?error.message:"Unable to start speech recognition.";
    transition({type:"error",message});notifyRef.current(message);
   }
- },[provider,preferences.language,transition,clearRestartTimer]);
+ },[sttProvider,preferences.language,transition,clearRestartTimer]);
  startListeningRef.current=startListening;
 
  const startBargeMonitor=useCallback((token:number)=>{
@@ -169,7 +170,7 @@ export function useVoiceControls(
     onSpeechStart:()=>{
      if(token!==speechTokenRef.current)return;
      speechTokenRef.current+=1;
-     provider.tts.cancel();
+     ttsProvider.tts.cancel();
      resolveSpeechRef.current?.();
      stopBargeMonitor();
      setPermission("granted");
@@ -187,19 +188,19 @@ export function useVoiceControls(
     }
    });
   },700);
- },[preferences.bargeIn,preferences.microphoneId,provider,stopBargeMonitor,transition,startListening,updatePreference]);
+ },[preferences.bargeIn,preferences.microphoneId,ttsProvider,stopBargeMonitor,transition,startListening,updatePreference]);
 
  const cancelSpeech=useCallback(()=>{
   speechTokenRef.current+=1;
   resolveSpeechRef.current?.();
   stopBargeMonitor();
-  provider.tts.cancel();
- },[provider,stopBargeMonitor]);
+  ttsProvider.tts.cancel();
+ },[ttsProvider,stopBargeMonitor]);
  cancelSpeechRef.current=cancelSpeech;
 
  const speakAsync=useCallback((text:string):Promise<void>=>{
   return new Promise<void>(resolve=>{
-   if(!provider.tts.isSupported()||!text.trim()){
+   if(!ttsProvider.tts.isSupported()||!text.trim()){
     if(sessionRef.current.live)transition({type:"speech-finished"});
     resolve();return;
    }
@@ -212,7 +213,7 @@ export function useVoiceControls(
     const recognition=recognitionRef.current;recognitionRef.current=null;recognition.stop();
    }
    try{
-    const playback=provider.tts.speak(text,{language:preferences.language,voiceName:preferences.voiceName,rate:preferences.rate},{
+    const playback=ttsProvider.tts.speak(text,{language:preferences.language,voiceName:preferences.voiceName,rate:preferences.rate},{
      onStart:()=>{if(token!==speechTokenRef.current)return;transition({type:"speaking-started"});startBargeMonitor(token);},
      onEnd:()=>{
       if(token!==speechTokenRef.current)return;
@@ -235,15 +236,15 @@ export function useVoiceControls(
     if(sessionRef.current.live)startListening(true);
    }
   });
- },[provider,preferences.language,preferences.voiceName,preferences.rate,transition,startListening,startBargeMonitor,stopBargeMonitor]);
+ },[ttsProvider,preferences.language,preferences.voiceName,preferences.rate,transition,startListening,startBargeMonitor,stopBargeMonitor]);
  speakAsyncRef.current=speakAsync;
 
  const speak=useCallback((text:string):boolean=>{
-  if(!provider.tts.isSupported()){notifyRef.current("Text-to-speech is not available in this browser.");return false;}
+  if(!ttsProvider.tts.isSupported()){notifyRef.current("Text-to-speech is not available in this browser.");return false;}
   if(!text.trim())return false;
   void speakAsync(text);
   return true;
- },[provider,speakAsync]);
+ },[ttsProvider,speakAsync]);
 
  const setLanguage=useCallback((language:string)=>{
   if(!/^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/i.test(language)||language.length>35)return;
@@ -271,14 +272,14 @@ export function useVoiceControls(
  },[registry,preferences.providerId,clearRestartTimer,cancelSpeech,transition,updatePreference]);
 
  const startLive=useCallback(()=>{
-  if(!provider.stt.isSupported()){
+  if(!sttProvider.stt.isSupported()){
    transition({type:"unsupported",message:"Speech recognition is not supported by this browser."});
    notifyRef.current("Speech recognition is not supported by this browser.");return;
   }
   if(sessionRef.current.live)return;
   clearRestartTimer();utteranceRef.current.reset();setInterimTranscript("");setFinalTranscript("");
   transition({type:"live-started"});startListening(true);
- },[provider,transition,clearRestartTimer,startListening]);
+ },[sttProvider,transition,clearRestartTimer,startListening]);
  const stopLive=useCallback(()=>{
   clearRestartTimer();stopBargeMonitor();
   const recognition=recognitionRef.current;recognitionRef.current=null;
@@ -294,13 +295,13 @@ export function useVoiceControls(
    const recognition=recognitionRef.current;recognitionRef.current=null;recognition?.stop();
    setInterimTranscript("");transition({type:"stopped"});return;
   }
-  if(!provider.stt.isSupported()){
+  if(!sttProvider.stt.isSupported()){
    transition({type:"unsupported",message:"Speech recognition is not supported by this browser."});
    notifyRef.current("Speech recognition is not supported by this browser.");return;
   }
   utteranceRef.current.reset();setFinalTranscript("");
   transition({type:"push-to-talk-started"});startListening(false);
- },[provider,transition,startListening]);
+ },[sttProvider,transition,startListening]);
  const resume=useCallback(()=>{
   if(sessionRef.current.live&&!recognitionRef.current&&sessionRef.current.phase!=="speaking")startListening(true);
  },[startListening]);
@@ -337,8 +338,8 @@ export function useVoiceControls(
   if(restartTimerRef.current!==null)window.clearTimeout(restartTimerRef.current);
   if(bargeTimerRef.current!==null)window.clearTimeout(bargeTimerRef.current);
   recognitionRef.current?.abort();
-  provider.tts.cancel();
- },[provider]);
+  ttsProvider.tts.cancel();
+ },[ttsProvider]);
 
  const microphoneSelectable=typeof navigator!=="undefined"&&Boolean(navigator.mediaDevices?.getUserMedia);
  const speakerSelectable=false;
@@ -347,11 +348,13 @@ export function useVoiceControls(
   phase:session.phase,liveTalk:session.live,error:session.error,interimTranscript,finalTranscript,voices,providers,
   voiceName:preferences.voiceName,setVoiceName,language:preferences.language,setLanguage,
   rate:preferences.rate,setRate,autoSpeak:preferences.autoSpeak,setAutoSpeak,
-  providerId:provider.id,setProviderId,bargeIn:preferences.bargeIn,setBargeIn,
+  providerId:preferences.providerId,setProviderId,bargeIn:preferences.bargeIn,setBargeIn,
   microphoneId:preferences.microphoneId,setMicrophoneId,speakerId:preferences.speakerId,setSpeakerId,
   devices,nativeDevices,nativeAudioHost,refreshDevices,requestMicrophone,permission,microphoneSelectable,speakerSelectable,
-  recognitionSupported:provider.stt.isSupported(),synthesisSupported:provider.tts.isSupported(),
-  providerLabel:provider.label,startLive,stopLive,startPushToTalk,speak,stopSpeaking,cancelTurn,dismissError,resume,
+  recognitionSupported:sttProvider.stt.isSupported(),synthesisSupported:ttsProvider.tts.isSupported(),
+  providerLabel:ttsProvider.label,sttProviderLabel:sttProvider.label,ttsProviderLabel:ttsProvider.label,
+  providerFallback:sttProvider.id!==preferences.providerId||ttsProvider.id!==preferences.providerId,
+  startLive,stopLive,startPushToTalk,speak,stopSpeaking,cancelTurn,dismissError,resume,
   isLive:()=>sessionRef.current.live
  };
 }

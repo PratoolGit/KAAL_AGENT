@@ -304,6 +304,11 @@ function ChatPage({ api, connected, busy, setBusy, notify }: { api: ReturnType<t
           </div>)}
           {busy ? <div className="thinking"><span /><span /><span /> <small>KAAL is thinking</small></div> : null}
         </div>}
+        {voice.liveTalk ? <div className="live-strip" role="status" aria-live="polite">
+          <span className="live-strip-dot" />
+          <div className="live-strip-copy"><strong>{phaseLabel}</strong><span>{voice.interimTranscript || voice.finalTranscript || "Listening for you…"}</span></div>
+          <button type="button" onClick={voice.stopLive}>End</button>
+        </div> : null}
         <form className="composer" onSubmit={send}>
           <textarea value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void send(); } }} placeholder={connected ? "Message KAAL…" : "Connect to KAAL to start chatting…"} disabled={!connected || busy} rows={2} />
           <div className="composer-bottom">
@@ -320,25 +325,45 @@ function ChatPage({ api, connected, busy, setBusy, notify }: { api: ReturnType<t
           <div className="voice-card-head">
             <div><div className="voice-eyebrow">VOICE INTERFACE</div><div className="aside-title">Talk to KAAL</div></div>
             <span className={voice.liveTalk ? "voice-state live" : voice.error ? "voice-state error" : "voice-state"}>
+              <i className="voice-state-dot" />
               {voice.liveTalk ? "LIVE" : voice.error ? "CHECK" : "READY"}
             </span>
           </div>
           <div className="voice-orb-wrap">
+            <div className="voice-orb-rings" aria-hidden="true"><i /><i /><i /></div>
             <div
               className={voice.phase === "listening" || voice.phase === "speaking" || voice.phase === "thinking" ? "voice-orb active" : "voice-orb"}
               data-state={voice.error ? "error" : voice.phase}
-            ><span>Κ</span></div>
+              aria-hidden="true"
+            >
+              <span>Κ</span>
+              <div className="voice-wave"><i /><i /><i /><i /><i /></div>
+            </div>
           </div>
-          <div className="voice-phase-label" role="status" aria-live="polite">{phaseLabel}</div>
+          <div className="voice-phase-label" role="status" aria-live="polite">
+            <b>{phaseLabel}</b>
+            <span>{voice.providerFallback ? "Fallback provider active" : voice.providerLabel}</span>
+          </div>
           {voice.error ? <div className="voice-error" role="alert"><span>{voice.error}</span><button type="button" onClick={voice.dismissError} aria-label="Dismiss voice error">×</button></div> : null}
-          <div className="voice-transcript">
+          <div className="voice-transcript" aria-live="polite">
             {voice.finalTranscript ? <p className="voice-final">{voice.finalTranscript}</p> : null}
             {voice.interimTranscript ? <p className="voice-interim">{voice.interimTranscript}</p> : null}
-            {!voice.finalTranscript && !voice.interimTranscript ? <p className="voice-transcript-empty">Your words will appear here as you speak.</p> : null}
+            {!voice.finalTranscript && !voice.interimTranscript ? <p className="voice-transcript-empty"><i>◌</i> Your words will appear here.</p> : null}
           </div>
-          <button className={voice.liveTalk ? "voice-live-toggle stop" : "voice-live-toggle"} onClick={voice.liveTalk ? voice.stopLive : voice.startLive} disabled={!connected}>
-            {voice.liveTalk ? "End live talk" : "Start live talk"}
-          </button>
+          <div className="voice-controls">
+            <button
+              type="button"
+              className={voice.liveTalk ? "voice-orb-button stop" : "voice-orb-button"}
+              onClick={voice.liveTalk ? voice.stopLive : voice.startLive}
+              disabled={!connected}
+              aria-pressed={voice.liveTalk}
+              aria-label={voice.liveTalk ? "End live conversation" : "Start live conversation"}
+            >{voice.liveTalk ? "■" : "◉"}</button>
+            <div className="voice-control-copy">
+              <strong>{voice.liveTalk ? "Live conversation" : "Start a conversation"}</strong>
+              <span>{voice.liveTalk ? "Speak naturally. KAAL replies aloud." : "One turn at a time, spoken aloud."}</span>
+            </div>
+          </div>
           {voice.phase === "speaking" ? <button type="button" className="voice-secondary" onClick={voice.stopSpeaking}>Stop speaking</button> : null}
           {voice.phase === "thinking" ? <button type="button" className="voice-secondary" onClick={voice.cancelTurn}>Cancel this turn</button> : null}
           <div className="voice-settings">
