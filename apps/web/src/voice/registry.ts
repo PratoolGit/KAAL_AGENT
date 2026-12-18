@@ -10,7 +10,11 @@ export class VoiceProviderRegistry {
  }
  get(id:string){return this.providers.get(id);}
  list():VoiceProviderSummary[]{
-  return [...this.providers.values()].map(p=>({id:p.id,label:p.label,sttAvailable:p.stt.isSupported(),ttsAvailable:p.tts.isSupported()}));
+  return [...this.providers.values()].map(p=>({
+   id:p.id,label:p.label,
+   sttAvailable:p.stt.isSupported(),ttsAvailable:p.tts.isSupported(),
+   streamingStt:"streaming" in p.stt,streamingTts:"streaming" in p.tts
+  }));
  }
 }
 let defaultRegistry:VoiceProviderRegistry|null=null;
