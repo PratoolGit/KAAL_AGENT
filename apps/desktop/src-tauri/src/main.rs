@@ -247,7 +247,7 @@ where
 
 #[cfg(windows)]
 fn audio_device_snapshot() -> AudioDeviceList {
-    use cpal::traits::HostTrait;
+    use cpal::traits::{DeviceTrait, HostTrait};
 
     let host = cpal::default_host();
     let default_input = host.default_input_device().and_then(|device| device.id().ok());
