@@ -345,6 +345,14 @@ function ChatPage({ api, connected, busy, setBusy, notify }: { api: ReturnType<t
             <label><span>Voice provider</span><select value={voice.providerId} onChange={(e) => voice.setProviderId(e.target.value)}>{voice.providers.map((item) => <option key={item.id} value={item.id}>{item.label}{item.streamingStt ? " · streaming STT" : ""}{!item.sttAvailable ? " · no speech input" : ""}</option>)}</select></label>
             <details className="voice-advanced">
               <summary>Voice settings <span className={`voice-permission ${voice.permission}`}>{voice.permission === "unknown" ? "mic not requested" : voice.permission}</span></summary>
+              {voice.nativeDevices ? <div className="voice-native">
+                <div className="voice-native-head"><span>Windows audio</span><b>{voice.nativeAudioHost}</b></div>
+                <ul className="voice-native-list">
+                  <li><i>IN</i><span>{voice.nativeDevices.inputs.length ? voice.nativeDevices.inputs.map((device) => device.label).join(" · ") : "No input devices reported"}</span></li>
+                  <li><i>OUT</i><span>{voice.nativeDevices.outputs.length ? voice.nativeDevices.outputs.map((device) => device.label).join(" · ") : "No output devices reported"}</span></li>
+                </ul>
+                <p className="voice-hint">Detected by the desktop shell. Capture and routing still use the browser adapter.</p>
+              </div> : null}
               <label><span>Speech language</span><select value={voice.language} onChange={(e) => voice.setLanguage(e.target.value)}><option value="en-IN">English · India</option><option value="hi-IN">Hindi · India</option><option value="en-US">English · US</option><option value="en-GB">English · UK</option></select></label>
               <label><span>System voice</span><select value={voice.voiceName} onChange={(e) => voice.setVoiceName(e.target.value)}><option value="">Automatic voice</option>{voice.voices.map((item) => <option key={item.name + item.lang} value={item.name}>{item.name} · {item.lang}</option>)}</select></label>
               <label className="voice-rate-label"><span>Speaking speed <b>{voice.rate.toFixed(2)}×</b></span><input type="range" min="0.7" max="1.4" step="0.05" value={voice.rate} onChange={(e) => voice.setRate(Number(e.target.value))} /></label>

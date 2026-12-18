@@ -34,6 +34,7 @@
 | Database explorer | IMPLEMENTED | Owner-granted read-only table/collection permissions, schema discovery, bounded preview, and grant-ID-only agent tools |
 | Google Drive | IMPLEMENTED | `drive.file` scope, metadata-only file search, read-only allowlisted tool; existing account needs re-consent |
 | Native Windows desktop | IMPLEMENTED | Tauri 2 shell, bundled Node.js/PGlite/API/worker/web runtime, first-run app secrets, model provider configuration UI, and NSIS installer workflow |
+| Native audio device discovery | IMPLEMENTED | Tauri `list_audio_devices` enumerates WASAPI inputs/outputs through `cpal` and the voice settings display them; read-only inventory with no native capture routing yet; compiled by the Windows installer workflow |
 | Windows Authenticode pipeline | IMPLEMENTED | Imports a publisher PFX from GitHub Actions secrets, sets thumbprint, validates final signature; unsigned preview when no certificate is supplied |
 | Gmail connector | IMPLEMENTED | Search/snippet retrieval, approval-gated draft creation and sending via fixed Gmail API endpoints |
 | Calendar connector | IMPLEMENTED | Primary calendar event listing and approval-gated timed event creation |
@@ -49,7 +50,7 @@
 - Isolated cloud browser worker.
 - Windows local computer-action runtime, Windows service/background mode, code-signing certificate ownership, SmartScreen reputation accumulation, and native installer runtime verification on physical end-user Windows hardware. Device pairing remains protocol groundwork only.
 - Android application.
-- Genuine low-latency streaming voice provider (contracts exist, no provider ships), native Windows audio-device routing, wake-word activation, and guaranteed full-duplex interruption. Energy-based barge-in is implemented as a best-effort opt-in and depends on browser echo cancellation; microphone and speaker behaviour has not been verified on physical Windows hardware.
+- Genuine low-latency streaming voice provider (contracts exist, no provider ships), native Windows audio capture/routing (device discovery is implemented), wake-word activation, and guaranteed full-duplex interruption. Energy-based barge-in is implemented as a best-effort opt-in and depends on browser echo cancellation; microphone and speaker behaviour has not been verified on physical Windows hardware.
 - Plugin/MCP/skills runtime and sandbox.
 - Automatic memory extraction, embeddings/vector search, advanced semantic ranking.
 - WebSocket event replay, streaming responses, file uploads, notification service.

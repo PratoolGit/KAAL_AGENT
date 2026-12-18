@@ -15,6 +15,7 @@ chat endpoint or the session state model.
 | `apps/web/src/voice/conversation.ts` | One voice turn: request timeout, retry with backoff, cancellation, playback |
 | `apps/web/src/voice/vad.ts` | Energy-based voice activity detection over audio frames |
 | `apps/web/src/voice/audio.ts` | Microphone monitor for barge-in, device discovery, permission request |
+| `apps/web/src/voice/desktop-devices.ts` | Tauri shell device inventory, runtime detection, payload validation |
 | `apps/web/src/voice/streaming.ts` | Incremental transcript assembly and duplicate suppression |
 | `apps/web/src/voice/preferences.ts` | Validated persistence and migration of voice settings |
 | `apps/web/src/voice/useVoiceControls.ts` | React binding: session, preferences, devices, live turns |
@@ -78,6 +79,19 @@ barge-in monitor; browser speech recognition always uses the system default inpu
 Speaker routing stays with the operating system, so the speaker selector is shown
 disabled rather than implying a capability the browser does not provide.
 
+## Native Windows device discovery
+
+When KAAL runs inside the Tauri desktop shell, `desktop-devices.ts` calls the
+`list_audio_devices` command. The Rust command enumerates WASAPI inputs and outputs
+through `cpal`, reports the host name, and marks the default devices. Enumeration is
+read-only and returns empty lists when no audio hardware is present, so the voice
+settings still open on a machine without devices. Outside the desktop app the command
+is never invoked and the browser device list is used unchanged.
+
+This milestone adds discovery only. Capture still goes through the browser adapter,
+and native device identifiers are not yet used to route audio. Native capture and
+routing is the next step and requires Windows hardware testing.
+
 ## Preferences
 
 One validated object is stored in `kaal-voice-preferences`: language, system voice,
@@ -120,6 +134,8 @@ separately approved client credentials and must be added behind the same registr
 - Microphone monitor start/stop, speech events, permission denial, and device
   enumeration with injected fakes.
 - Transcript assembly, partial replacement, duplicate finals, and whitespace.
+- Desktop runtime detection, native device normalization, and command failure or
+  malformed-payload handling.
 - Turn controller success, timeout, retry, cancellation during request and playback,
   playback failure, and disposal.
 
