@@ -33,4 +33,4 @@ Preferences are stored as one validated object in kaal-voice-preferences. The pr
 
 ## Tests
 
-npm test --workspace @kaal/web exercises preference validation/migration and the voice session state machine. These automated tests do not replace microphone and speaker testing on actual Windows hardware.
+npm test --workspace @kaal/web exercises preference validation/migration, the voice session state machine, and browser speech-provider capability detection, recognition event mapping, selected-voice application, and playback cancellation. These automated tests do not replace microphone and speaker testing on actual Windows hardware.
