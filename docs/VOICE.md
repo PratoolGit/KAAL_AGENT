@@ -35,6 +35,12 @@ The registry is the extension point for streaming or native providers. A second
 provider becomes selectable in the voice card as soon as it is registered and
 reports its capabilities.
 
+Providers are resolved per capability. If the selected provider cannot capture
+speech, the registry falls back to the first registered provider that can, and the
+voice card reports "Fallback provider active". Speech output resolves independently,
+so a provider without synthesis does not disable recognition. When nothing can serve
+a capability the selected provider is kept and the UI reports it as unavailable.
+
 ## Session lifecycle
 
 Live talk follows: listen, transcribe, send through the existing KAAL chat API,
@@ -138,6 +144,9 @@ separately approved client credentials and must be added behind the same registr
   malformed-payload handling.
 - Turn controller success, timeout, retry, cancellation during request and playback,
   playback failure, and disposal.
+- Capability-aware provider resolution and fallback order.
+- Hook behaviour in a jsdom DOM: live session start, finalized transcript through the
+  request to spoken reply, cancellation, provider fallback, and push-to-talk capture.
 
 These are automated tests with fake audio and media-device objects. They do not
 replace microphone, speaker, and echo-cancellation testing on real Windows hardware.

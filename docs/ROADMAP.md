@@ -96,6 +96,7 @@
 - [x] Voice provider adapter contracts and registry with independent STT/TTS capability detection.
 - [x] Deterministic voice session state machine for push-to-talk and half-duplex live talk.
 - [x] Persistent, validated voice preferences with migration from the initial voice UI keys.
+- [x] Capability-aware provider selection with automatic fallback.
 - [ ] Genuine low-latency streaming audio provider and server-side session orchestration.
 - [x] Native Windows audio-device discovery in the desktop shell (read-only inventory).
 - [ ] Native audio capture/routing and microphone selection.
