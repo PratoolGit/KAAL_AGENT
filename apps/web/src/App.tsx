@@ -172,14 +172,37 @@ function ChatPage({ api, connected, busy, setBusy, notify }: { api: ReturnType<t
   const [showHistory, setShowHistory] = useState(false);
   const submitInFlightRef = useRef(false);
   const submitMessageRef = useRef<(content: string, fromLiveTalk: boolean) => Promise<void>>(async () => undefined);
+  const conversationIdRef = useRef(conversationId);
+  const providerRef = useRef(provider);
+  conversationIdRef.current = conversationId;
+  providerRef.current = provider;
   const voice = useVoiceControls((text, live) => {
-    if (live) {
-      void submitMessageRef.current(text, true);
-    } else {
+    if (!live) {
       setDraft((current) => current.trim() ? current.trimEnd() + " " + text : text);
       notify("Voice captured. Review the transcript and press send.");
     }
-  }, notify);
+  }, notify, {
+    request: async (text, signal) => {
+      setBusy(true);
+      try {
+        const result = await api<{ conversationId: string; message: string; provider: { id: string; name: string; model: string; fallbackUsed: boolean } }>("/chat", {
+          method: "POST",
+          signal,
+          body: JSON.stringify({
+            message: text,
+            ...(conversationIdRef.current ? { conversationId: conversationIdRef.current } : {}),
+            ...(providerRef.current ? { providerId: providerRef.current } : {})
+          })
+        });
+        setConversationId(result.conversationId);
+        setProviderName(result.provider.name + " · " + result.provider.model + (result.provider.fallbackUsed ? " · fallback" : ""));
+        setMessages((current) => [...current, { role: "user", content: text }, { role: "assistant", content: result.message }]);
+        return result.message;
+      } finally {
+        setBusy(false);
+      }
+    }
+  });
 
 
   const submitMessage = async (rawContent: string, fromLiveTalk = false) => {
@@ -245,7 +268,6 @@ function ChatPage({ api, connected, busy, setBusy, notify }: { api: ReturnType<t
     voice.phase === "speaking" ? "KAAL is speaking" :
     voice.phase === "transcribed" ? "Transcript captured" :
     voice.phase === "unsupported" ? "Voice unavailable" : "Ready when you are";
-
   return <div className="page-content chat-layout">
     <div className="chat-heading-row">
       <PageHeading eyebrow="YOUR ASSISTANT" title="Good evening." subtitle="What would you like to get done?" />
@@ -295,19 +317,48 @@ function ChatPage({ api, connected, busy, setBusy, notify }: { api: ReturnType<t
       </section>
       <aside className="chat-aside">
         <div className={voice.liveTalk ? "voice-card is-live" : "voice-card"}>
-          <div className="voice-card-head"><div><div className="voice-eyebrow">VOICE INTERFACE</div><div className="aside-title">Talk to KAAL</div></div><span className={voice.liveTalk ? "voice-state live" : "voice-state"}>{voice.liveTalk ? "LIVE" : "READY"}</span></div>
-          <div className="voice-orb-wrap"><div className={voice.phase === "listening" || voice.phase === "speaking" ? "voice-orb active" : "voice-orb"}><span>Κ</span></div></div>
-          <div className="voice-phase-label">{phaseLabel}</div>
-          {voice.interimTranscript ? <div className="voice-transcript">{voice.interimTranscript}</div> : null}
+          <div className="voice-card-head">
+            <div><div className="voice-eyebrow">VOICE INTERFACE</div><div className="aside-title">Talk to KAAL</div></div>
+            <span className={voice.liveTalk ? "voice-state live" : voice.error ? "voice-state error" : "voice-state"}>
+              {voice.liveTalk ? "LIVE" : voice.error ? "CHECK" : "READY"}
+            </span>
+          </div>
+          <div className="voice-orb-wrap">
+            <div
+              className={voice.phase === "listening" || voice.phase === "speaking" || voice.phase === "thinking" ? "voice-orb active" : "voice-orb"}
+              data-state={voice.error ? "error" : voice.phase}
+            ><span>Κ</span></div>
+          </div>
+          <div className="voice-phase-label" role="status" aria-live="polite">{phaseLabel}</div>
+          {voice.error ? <div className="voice-error" role="alert"><span>{voice.error}</span><button type="button" onClick={voice.dismissError} aria-label="Dismiss voice error">×</button></div> : null}
+          <div className="voice-transcript">
+            {voice.finalTranscript ? <p className="voice-final">{voice.finalTranscript}</p> : null}
+            {voice.interimTranscript ? <p className="voice-interim">{voice.interimTranscript}</p> : null}
+            {!voice.finalTranscript && !voice.interimTranscript ? <p className="voice-transcript-empty">Your words will appear here as you speak.</p> : null}
+          </div>
           <button className={voice.liveTalk ? "voice-live-toggle stop" : "voice-live-toggle"} onClick={voice.liveTalk ? voice.stopLive : voice.startLive} disabled={!connected}>
             {voice.liveTalk ? "End live talk" : "Start live talk"}
           </button>
+          {voice.phase === "speaking" ? <button type="button" className="voice-secondary" onClick={voice.stopSpeaking}>Stop speaking</button> : null}
+          {voice.phase === "thinking" ? <button type="button" className="voice-secondary" onClick={voice.cancelTurn}>Cancel this turn</button> : null}
           <div className="voice-settings">
-            <label><span>Speech language</span><select value={voice.language} onChange={(e) => voice.setLanguage(e.target.value)}><option value="en-IN">English · India</option><option value="hi-IN">Hindi · India</option><option value="en-US">English · US</option><option value="en-GB">English · UK</option></select></label>
-            <label><span>System voice</span><select value={voice.voiceName} onChange={(e) => voice.setVoiceName(e.target.value)}><option value="">Automatic voice</option>{voice.voices.map((item) => <option key={item.name + item.lang} value={item.name}>{item.name} · {item.lang}</option>)}</select></label>
-            <label className="voice-rate-label"><span>Speaking speed <b>{voice.rate.toFixed(2)}×</b></span><input type="range" min="0.7" max="1.4" step="0.05" value={voice.rate} onChange={(e) => voice.setRate(Number(e.target.value))} /></label>
-            <label className="voice-auto-toggle"><input type="checkbox" checked={voice.autoSpeak} onChange={(e) => voice.setAutoSpeak(e.target.checked)} /><span>Read text replies aloud automatically</span></label>
-            <button type="button" className="voice-test" onClick={() => voice.speak("Hello. I'm KAAL, your personal assistant. How can I help?")} disabled={!voice.synthesisSupported}>▶ Test voice</button>
+            <label><span>Voice provider</span><select value={voice.providerId} onChange={(e) => voice.setProviderId(e.target.value)}>{voice.providers.map((item) => <option key={item.id} value={item.id}>{item.label}{item.streamingStt ? " · streaming STT" : ""}{!item.sttAvailable ? " · no speech input" : ""}</option>)}</select></label>
+            <details className="voice-advanced">
+              <summary>Voice settings <span className={`voice-permission ${voice.permission}`}>{voice.permission === "unknown" ? "mic not requested" : voice.permission}</span></summary>
+              <label><span>Speech language</span><select value={voice.language} onChange={(e) => voice.setLanguage(e.target.value)}><option value="en-IN">English · India</option><option value="hi-IN">Hindi · India</option><option value="en-US">English · US</option><option value="en-GB">English · UK</option></select></label>
+              <label><span>System voice</span><select value={voice.voiceName} onChange={(e) => voice.setVoiceName(e.target.value)}><option value="">Automatic voice</option>{voice.voices.map((item) => <option key={item.name + item.lang} value={item.name}>{item.name} · {item.lang}</option>)}</select></label>
+              <label className="voice-rate-label"><span>Speaking speed <b>{voice.rate.toFixed(2)}×</b></span><input type="range" min="0.7" max="1.4" step="0.05" value={voice.rate} onChange={(e) => voice.setRate(Number(e.target.value))} /></label>
+              <label><span>Microphone</span><select value={voice.microphoneId} onChange={(e) => voice.setMicrophoneId(e.target.value)} disabled={!voice.microphoneSelectable}><option value="">System default</option>{voice.devices.inputs.map((device) => <option key={device.deviceId} value={device.deviceId}>{device.label}</option>)}</select></label>
+              <label><span>Speaker</span><select value={voice.speakerId} onChange={(e) => voice.setSpeakerId(e.target.value)} disabled={!voice.speakerSelectable}><option value="">System default</option>{voice.devices.outputs.map((device) => <option key={device.deviceId} value={device.deviceId}>{device.label}</option>)}</select></label>
+              <div className="voice-device-actions">
+                <button type="button" className="voice-test" onClick={() => void voice.requestMicrophone()}>Allow microphone</button>
+                <button type="button" className="voice-test" onClick={() => void voice.refreshDevices()}>Refresh devices</button>
+              </div>
+              <label className="voice-auto-toggle"><input type="checkbox" checked={voice.bargeIn} onChange={(e) => voice.setBargeIn(e.target.checked)} /><span>Interrupt KAAL by speaking</span></label>
+              <label className="voice-auto-toggle"><input type="checkbox" checked={voice.autoSpeak} onChange={(e) => voice.setAutoSpeak(e.target.checked)} /><span>Read text replies aloud automatically</span></label>
+              <button type="button" className="voice-test" onClick={() => voice.speak("Hello. I'm KAAL, your personal assistant. How can I help?")} disabled={!voice.synthesisSupported}>▶ Test voice</button>
+              <p className="voice-hint">Microphone choice applies to barge-in monitoring; browser speech recognition uses the system default input. Speaker routing stays with the operating system.</p>
+            </details>
           </div>
           <p className="voice-footnote">{voice.recognitionSupported ? "Speech input uses your browser's speech service. Microphone access starts only when you activate voice." : "This browser does not expose speech recognition. Text chat and system voice playback remain available."} Replies are spoken using installed system voices.</p>
         </div>
