@@ -27,7 +27,7 @@ export function ActivityView({ notify }: ViewProps) {
 
   return (
     <div className="grid cols-2" style={{ alignItems: 'start' }}>
-      <Panel title="Tool executions" subtitle="Every tool call with its outcome" tight>
+      <Panel title="Tool executions" subtitle="A readable record of what KAAL did and how each action ended" tight>
         {executions.length === 0 ? (
           <Empty title="No executions yet" icon="activity">
             Tool calls made by the agent appear here with timing, arguments and results.
@@ -55,7 +55,7 @@ export function ActivityView({ notify }: ViewProps) {
         )}
       </Panel>
 
-      <Panel title="Security audit" subtitle="Append-only JSONL written by the Rust core" tight>
+      <Panel title="Security audit" subtitle="Security events and permission decisions recorded by the core" tight>
         {audit.length === 0 ? (
           <Empty title="Audit trail is empty" icon="shield">
             Privileged actions are recorded with their permission category and outcome.

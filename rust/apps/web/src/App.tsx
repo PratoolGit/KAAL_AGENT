@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { api, ApiError, hasToken, setToken } from './api';
+import { api, ApiError, hasToken } from './api';
 import type { Bootstrap, NavKey } from './types';
 import { Icon } from './icons';
 import { Badge, Spinner } from './components/ui';
@@ -33,7 +33,7 @@ const NAV: { key: NavKey; label: string; icon: string; title: string; sub: strin
   { key: 'integrations', label: 'Integrations', icon: 'integrations', title: 'Integrations', sub: 'Connect the services you already use' },
   { key: 'mcp', label: 'MCP', icon: 'mcp', title: 'MCP', sub: 'Model Context Protocol servers' },
   { key: 'automations', label: 'Automations', icon: 'automations', title: 'Automations', sub: 'Scheduled and event-driven work' },
-  { key: 'activity', label: 'Activity', icon: 'activity', title: 'Activity', sub: 'Execution log and audit trail' },
+  { key: 'activity', label: 'Activity Center', icon: 'activity', title: 'Activity Center', sub: 'Agent actions, task outcomes and security history' },
   { key: 'settings', label: 'Settings', icon: 'settings', title: 'Settings', sub: 'Providers, voice, sync and updates' },
 ];
 
@@ -48,7 +48,6 @@ export default function App() {
   const [view, setView] = useState<NavKey>('home');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [tokenInput, setTokenInput] = useState('');
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [wizard, setWizard] = useState(false);
 
@@ -69,61 +68,15 @@ export default function App() {
     let cancelled = false;
     async function load() {
       if (!hasToken()) {
-        setLoading(false);
-        return;
-      }
-      try {
-        const data = await api.get<Bootstrap>('/bootstrap');
-        if (cancelled) return;
-        setBoot(data);
-        setWizard(!data.settings.onboardingComplete);
-        setError(null);
-      } catch (cause) {
-        if (cancelled) return;
-        setError(cause instanceof ApiError ? cause.message : 'Unable to reach the KAAL core');
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    }
-    void load();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  const current = useMemo(() => NAV.find((item) => item.key === view) ?? NAV[0], [view]);
-
-  if (!hasToken()) {
     return (
       <div className="overlay">
         <div className="modal">
           <div className="wizard-hero">
-            <h1>Connect to KAAL</h1>
+            <h1>Open KAAL Desktop</h1>
             <p>
-              The desktop app opens this window with a one-time session token. Paste it below to
-              continue in a browser.
+              KAAL runs as a native Windows application. Launch it from the Start menu or desktop
+              shortcut to access your assistant, tools and settings.
             </p>
-          </div>
-          <div className="stack">
-            <label className="field">
-              <span>Session token</span>
-              <input
-                className="input"
-                value={tokenInput}
-                onChange={(event) => setTokenInput(event.target.value)}
-                placeholder="Paste the token printed by kaal-api"
-              />
-            </label>
-            <button
-              className="btn primary"
-              disabled={tokenInput.trim().length < 8}
-              onClick={() => {
-                setToken(tokenInput.trim());
-                window.location.reload();
-              }}
-            >
-              Connect
-            </button>
           </div>
         </div>
       </div>
