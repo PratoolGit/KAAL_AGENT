@@ -5,5 +5,5 @@ pub mod routes;
 pub mod startup;
 pub mod state;
 
-pub use routes::router;
+pub use routes::{router, router_with_dist};
 pub use state::{AppState, VERSION, default_data_dir};
