@@ -2,6 +2,7 @@ name: Rust Windows installers
 
 on:
   push:
+    branches: [rust-rebuild]
     tags: ['v*']
   workflow_dispatch:
 
@@ -55,6 +56,9 @@ jobs:
           if (-not $exe) { throw 'Desktop executable not found in target/release' }
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item $exe dist/KAAL.exe
+          New-Item -ItemType Directory -Force -Path dist/resources/web-dist | Out-Null
+          Copy-Item (Join-Path $env:GITHUB_WORKSPACE 'rust/apps/web/dist/*') dist/resources/web-dist/ -Recurse -Force
+          if (-not (Test-Path dist/resources/web-dist/index.html)) { throw 'Packaged frontend index.html is missing' }
           Copy-Item (Join-Path $env:GITHUB_WORKSPACE 'rust/README.md') dist/README.md
           Copy-Item (Join-Path $env:GITHUB_WORKSPACE 'rust/LICENSE') dist/LICENSE
           Compress-Archive -Path dist/* -DestinationPath KAAL-Portable-x64.zip -Force
