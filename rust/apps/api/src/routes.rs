@@ -118,6 +118,7 @@ pub fn router_with_dist(state: Arc<AppState>, dist: std::path::PathBuf) -> Route
         .route("/tasks", get(list_tasks))
         .route("/tasks/{id}", get(task_detail))
         .route("/tools", get(list_tools))
+        .route("/agents", get(list_agents))
         .route("/automations", get(list_automations).post(save_automation))
         .route("/automations/{id}", delete(delete_automation))
         .route("/automations/{id}/run", post(run_automation))
@@ -440,6 +441,8 @@ struct ChatBody {
     text: String,
     model: Option<String>,
     mode: Option<String>,
+    /// Optional specialized agent role; scopes the tools the model can call.
+    agent: Option<String>,
 }
 
 async fn chat(
@@ -483,6 +486,7 @@ async fn chat(
             "provider": provider_label,
             "reason": reason,
             "mode": mode.as_str(),
+            "agent": body.agent.clone(),
         }));
         if mode == AgentMode::Ask {
             let sink_tx = tx.clone();
@@ -536,17 +540,43 @@ async fn chat(
             let events = BroadcastSink {
                 sender: state_clone.events.clone(),
             };
+            let role = match body.agent.as_deref() {
+                Some(id) if !id.is_empty() && id != "assistant" => {
+                    match kaal_agent::roles::role(id) {
+                        Some(role) => Some(role),
+                        None => {
+                            let _ = tx.send(json!({
+                                "type": "error",
+                                "message": format!("unknown agent role `{id}`"),
+                            }));
+                            return;
+                        }
+                    }
+                }
+                _ => None,
+            };
+            let scoped = match kaal_agent::scope_registry(&state_clone.tools, role.map(|r| r.id)) {
+                Ok(scoped) => scoped,
+                Err(error) => {
+                    let _ = tx.send(json!({"type": "error", "message": error.to_string()}));
+                    return;
+                }
+            };
+            let mut agent_config = state_clone.agent_config();
+            if let Some(role) = role {
+                agent_config.max_steps = role.max_steps;
+            }
             let runtime = AgentRuntime::new(
                 provider,
                 &model_id,
-                state_clone.tools.clone(),
+                scoped,
                 state_clone.tool_ctx.clone(),
                 state_clone.policy.clone(),
                 state_clone.audit.clone(),
                 state_clone.db.clone(),
                 state_clone.memory.clone(),
                 Arc::new(events),
-                state_clone.agent_config(),
+                agent_config,
             );
             let approvals: Box<dyn ApprovalHandler> = if settings.autonomy_level >= 3 {
                 Box::new(kaal_agent::AutoApprove)
@@ -757,6 +787,25 @@ async fn list_tools(State(state): State<Arc<AppState>>) -> ApiResult {
             "source": serde_json::to_value(spec.source).unwrap_or_default(),
         })).collect::<Vec<_>>()
     })))
+}
+
+async fn list_agents(State(state): State<Arc<AppState>>) -> ApiResult {
+    let agents = kaal_agent::ROLES
+        .iter()
+        .map(|role| {
+            json!({
+                "id": role.id,
+                "name": role.name,
+                "tagline": role.tagline,
+                "description": role.description,
+                "tools": role.available_tools(&state.tools),
+                "categories": role.category_names(),
+                "maxSteps": role.max_steps,
+                "writes": role.writes,
+            })
+        })
+        .collect::<Vec<_>>();
+    Ok(Json(json!({ "agents": agents })))
 }
 
 // ---------------------------------------------------------------------------

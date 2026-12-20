@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
-import { api } from '../api';
-import type { ToolRow } from '../types';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { api, streamChat } from '../api';
+import type { AgentRoleRow, ToolRow } from '../types';
 import type { ViewProps } from '../App';
 import { Badge, Panel, riskTone } from '../components/ui';
 
@@ -25,6 +25,12 @@ export function AgentsView({ boot, refresh, notify }: ViewProps) {
   const [tools, setTools] = useState<ToolRow[]>([]);
   const [rules, setRules] = useState<PermissionRow[]>([]);
   const [autonomy, setAutonomy] = useState(boot.settings.autonomyLevel);
+  const [roles, setRoles] = useState<AgentRoleRow[]>([]);
+  const [role, setRole] = useState('research');
+  const [objective, setObjective] = useState('');
+  const [running, setRunning] = useState(false);
+  const [log, setLog] = useState<{ kind: string; text: string }[]>([]);
+  const abort = useRef<AbortController | null>(null);
 
   const load = useCallback(() => {
     void api.get<{ tools: ToolRow[] }>('/tools').then((data) => setTools(data.tools));
@@ -32,7 +38,62 @@ export function AgentsView({ boot, refresh, notify }: ViewProps) {
       .get<{ rules: PermissionRow[] }>('/permissions')
       .then((data) => setRules(data.rules))
       .catch(() => setRules([]));
+    void api
+      .get<{ agents: AgentRoleRow[] }>('/agents')
+      .then((data) => setRoles(data.agents))
+      .catch(() => setRoles([]));
   }, []);
+
+  const append = (entry: { kind: string; text: string }) =>
+    setLog((current) => {
+      const last = current[current.length - 1];
+      if (last && last.kind === 'text' && entry.kind === 'text') {
+        return [...current.slice(0, -1), { kind: 'text', text: last.text + entry.text }];
+      }
+      return [...current, entry];
+    });
+
+  const delegate = async () => {
+    if (!objective.trim() || running) return;
+    setRunning(true);
+    setLog([]);
+    const controller = new AbortController();
+    abort.current = controller;
+    try {
+      await streamChat(
+        { text: objective, mode: 'execute', agent: role },
+        (event) => {
+          switch (event.type) {
+            case 'delta':
+              append({ kind: 'text', text: event.text ?? '' });
+              break;
+            case 'tool_call':
+              append({ kind: 'tool', text: event.name ?? 'tool' });
+              break;
+            case 'approval':
+              append({ kind: 'approval', text: 'Waiting for your approval — see Tasks.' });
+              break;
+            case 'done':
+              append({ kind: 'done', text: event.content ?? 'Completed' });
+              break;
+            case 'error':
+              append({ kind: 'error', text: event.message ?? 'The run failed.' });
+              break;
+            default:
+              break;
+          }
+        },
+        controller.signal,
+      );
+    } catch (error) {
+      notify((error as Error).message, 'error');
+    } finally {
+      setRunning(false);
+      abort.current = null;
+      await refresh();
+    }
+  };
+
 
   useEffect(load, [load]);
 
@@ -59,6 +120,64 @@ export function AgentsView({ boot, refresh, notify }: ViewProps) {
 
   return (
     <div className="stack">
+      <Panel
+        title="Specialized agents"
+        subtitle="Each agent runs with a scoped tool set, so delegation cannot exceed its remit"
+      >
+        <div className="grid cols-3" style={{ marginBottom: 14 }}>
+          {roles.map((row) => (
+            <button
+              key={row.id}
+              className={`card-select ${role === row.id ? 'active' : ''}`}
+              onClick={() => setRole(row.id)}
+              aria-pressed={role === row.id}
+            >
+              <div className="row between">
+                <strong>{row.name}</strong>
+                <Badge tone={row.writes ? 'amber' : 'green'}>
+                  {row.writes ? 'can write' : 'read-only'}
+                </Badge>
+              </div>
+              <div className="list-meta">{row.tagline}</div>
+              <div className="list-meta">
+                {row.tools.length} tools · {row.maxSteps} steps · {row.categories.join(', ')}
+              </div>
+            </button>
+          ))}
+        </div>
+        <div className="row" style={{ gap: 8 }}>
+          <input
+            className="input"
+            placeholder={`Give the ${roles.find((r) => r.id === role)?.name ?? 'agent'} an objective…`}
+            value={objective}
+            onChange={(event) => setObjective(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && !event.shiftKey) void delegate();
+            }}
+            aria-label="Objective for the selected agent"
+          />
+          {running ? (
+            <button className="btn danger" onClick={() => abort.current?.abort()}>
+              Stop
+            </button>
+          ) : (
+            <button className="btn primary" onClick={() => void delegate()} disabled={!objective.trim()}>
+              Delegate
+            </button>
+          )}
+        </div>
+        {log.length > 0 && (
+          <div className="agent-log">
+            {log.map((entry, index) => (
+              <div key={index} className={`agent-log-row ${entry.kind}`}>
+                <span className="mono">{entry.kind}</span>
+                <span>{entry.text}</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </Panel>
+
       <Panel title="Autonomy" subtitle="How much KAAL may do without asking">
         <div className="row" style={{ gap: 14 }}>
           {[0, 1, 2, 3].map((level) => (

@@ -247,3 +247,15 @@ export interface AuditRow {
   detail: string | null;
   createdAt: string;
 }
+
+/** A specialized agent role exposed by the backend. */
+export interface AgentRoleRow {
+  id: string;
+  name: string;
+  tagline: string;
+  description: string;
+  tools: string[];
+  categories: string[];
+  maxSteps: number;
+  writes: boolean;
+}

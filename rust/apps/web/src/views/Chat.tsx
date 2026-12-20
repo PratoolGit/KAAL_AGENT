@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, streamChat } from '../api';
-import type { Conversation, Message } from '../types';
+import type { AgentRoleRow, Conversation, Message } from '../types';
 import type { ViewProps } from '../App';
 import { Badge, Empty, Spinner, formatTime } from '../components/ui';
 import { Icon } from '../icons';
@@ -32,10 +32,19 @@ export function ChatView({ boot, notify, refresh }: ViewProps) {
   const [draft, setDraft] = useState('');
   const [mode, setMode] = useState(boot.settings.agentMode);
   const [model, setModel] = useState<string>(boot.settings.defaultModel ?? 'auto');
+  const [agent, setAgent] = useState<string>('assistant');
+  const [agents, setAgents] = useState<AgentRoleRow[]>([]);
   const [pending, setPending] = useState<Pending | null>(null);
   const [busy, setBusy] = useState(false);
   const [attachment, setAttachment] = useState<{ name: string; content: string } | null>(null);
   const abort = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    void api
+      .get<{ agents: AgentRoleRow[] }>('/agents')
+      .then((data) => setAgents(data.agents))
+      .catch(() => setAgents([]));
+  }, []);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const fileInput = useRef<HTMLInputElement | null>(null);
 
@@ -100,6 +109,7 @@ export function ChatView({ boot, notify, refresh }: ViewProps) {
           text: payload,
           model: model === 'auto' ? undefined : model,
           mode,
+          agent: agent === 'assistant' ? undefined : agent,
         },
         (event) => {
           switch (event.type) {
@@ -413,6 +423,19 @@ export function ChatView({ boot, notify, refresh }: ViewProps) {
                 <option value="plan">Plan</option>
                 <option value="execute">Execute</option>
                 <option value="autonomous">Autonomous</option>
+              </select>
+              <select
+                className="select compact"
+                value={agent}
+                onChange={(event) => setAgent(event.target.value)}
+                aria-label="Specialized agent"
+              >
+                <option value="assistant">Assistant</option>
+                {agents.map((row) => (
+                  <option key={row.id} value={row.id}>
+                    {row.name}
+                  </option>
+                ))}
               </select>
               <select
                 className="select compact"
