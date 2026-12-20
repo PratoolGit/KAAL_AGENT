@@ -1,0 +1,76 @@
+name: Rust Windows installers
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+defaults:
+  run:
+    working-directory: rust
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build frontend
+        working-directory: rust/apps/web
+        run: |
+          npm install --no-audit --no-fund
+          npm run build
+
+      - name: Test core
+        run: cargo test --workspace
+
+      - name: Install Tauri CLI
+        run: cargo install tauri-cli --version "^2" --locked
+
+      - name: Build NSIS installer
+        working-directory: rust/apps/desktop/src-tauri
+        run: cargo tauri build --bundles nsis
+
+      - name: Build MSI installer
+        working-directory: rust/apps/desktop/src-tauri
+        run: cargo tauri build --bundles msi
+
+      - name: Assemble portable build
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item rust/target/release/kaal-desktop.exe dist/KAAL.exe
+          Copy-Item rust/README.md dist/README.md
+          Compress-Archive -Path dist/* -DestinationPath KAAL-Portable-x64.zip -Force
+          Get-ChildItem rust/target/release/bundle/nsis/*.exe | Copy-Item -Destination dist/
+          Get-ChildItem rust/target/release/bundle/msi/*.msi | Copy-Item -Destination dist/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kaal-windows-x64
+          path: |
+            rust/KAAL-Portable-x64.zip
+            rust/target/release/bundle/nsis/*.exe
+            rust/target/release/bundle/msi/*.msi
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            rust/KAAL-Portable-x64.zip
+            rust/target/release/bundle/nsis/*.exe
+            rust/target/release/bundle/msi/*.msi
+          body: |
+            KAAL ${{ github.ref_name }}
+
+            Artifacts are unsigned unless Authenticode secrets are configured.
+            See docs/RELEASING.md for verification steps.

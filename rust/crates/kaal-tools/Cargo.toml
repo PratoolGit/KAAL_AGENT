@@ -1,0 +1,38 @@
+[package]
+name = "kaal-tools"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Built-in tool registry with schemas and sandboxed execution"
+
+[dependencies]
+kaal-ai.workspace = true
+kaal-core.workspace = true
+kaal-memory.workspace = true
+kaal-storage.workspace = true
+bytes.workspace = true
+parking_lot.workspace = true
+uuid.workspace = true
+kaal-security.workspace = true
+async-trait.workspace = true
+base64.workspace = true
+chrono.workspace = true
+hex.workspace = true
+once_cell.workspace = true
+regex.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true }
+tempfile.workspace = true
+serde_json.workspace = true

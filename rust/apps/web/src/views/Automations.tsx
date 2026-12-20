@@ -1,0 +1,301 @@
+import { useCallback, useEffect, useState } from 'react';
+import { api } from '../api';
+import type { AutomationRow, ToolRow, WorkflowStep } from '../types';
+import type { ViewProps } from '../App';
+import { Badge, Empty, Field, Modal, Panel, formatTime } from '../components/ui';
+import { Icon } from '../icons';
+
+interface RunRow {
+  id: string;
+  status: string;
+  startedAt: string;
+  finishedAt: string | null;
+  output: string | null;
+  error: string | null;
+}
+
+const step = (tool: string): WorkflowStep => ({
+  id: crypto.randomUUID(),
+  title: tool,
+  tool,
+  arguments: {},
+  condition: null,
+  retries: 1,
+  continueOnError: false,
+});
+
+export function AutomationsView({ notify, refresh }: ViewProps) {
+  const [jobs, setJobs] = useState<AutomationRow[]>([]);
+  const [tools, setTools] = useState<ToolRow[]>([]);
+  const [runs, setRuns] = useState<Record<string, RunRow[]>>({});
+  const [adding, setAdding] = useState(false);
+  const [form, setForm] = useState({
+    name: '',
+    description: '',
+    trigger: 'schedule',
+    cron: '0 9 * * *',
+    source: 'github',
+    key: 'push',
+    steps: [] as WorkflowStep[],
+    tool: 'memory.search',
+    args: '{}',
+  });
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(async () => {
+    const data = await api.get<{ automations: AutomationRow[] }>('/automations');
+    setJobs(data.automations);
+    void api.get<{ tools: ToolRow[] }>('/tools').then((toolData) => setTools(toolData.tools));
+  }, []);
+
+  useEffect(() => {
+    void load().catch((error: Error) => notify(error.message, 'error'));
+  }, [load, notify]);
+
+  const describe = (job: AutomationRow) =>
+    job.trigger.type === 'schedule'
+      ? `cron ${job.trigger.cron}`
+      : job.trigger.type === 'event'
+        ? `${job.trigger.source}:${job.trigger.key}`
+        : 'manual';
+
+  const create = async () => {
+    setBusy(true);
+    try {
+      const steps = [...form.steps];
+      if (steps.length === 0) {
+        steps.push({
+          ...step(form.tool),
+          arguments: JSON.parse(form.args || '{}') as Record<string, unknown>,
+        });
+      }
+      await api.post('/automations', {
+        name: form.name,
+        description: form.description || null,
+        trigger:
+          form.trigger === 'schedule'
+            ? { type: 'schedule', cron: form.cron }
+            : form.trigger === 'event'
+              ? { type: 'event', source: form.source, key: form.key }
+              : { type: 'manual' },
+        steps,
+        enabled: true,
+      });
+      notify('Automation saved');
+      setAdding(false);
+      setForm({ ...form, name: '', description: '', steps: [] });
+      await load();
+      await refresh();
+    } catch (error) {
+      notify((error as Error).message, 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const runNow = async (job: AutomationRow) => {
+    try {
+      const result = await api.post<{ run: RunRow }>(`/automations/${job.id}/run`);
+      notify(`Run ${result.run.status}`);
+      const history = await api.get<{ runs: RunRow[] }>(`/automations/${job.id}/runs`);
+      setRuns({ ...runs, [job.id]: history.runs });
+      await load();
+    } catch (error) {
+      notify((error as Error).message, 'error');
+    }
+  };
+
+  const history = async (job: AutomationRow) => {
+    try {
+      const data = await api.get<{ runs: RunRow[] }>(`/automations/${job.id}/runs`);
+      setRuns({ ...runs, [job.id]: data.runs });
+    } catch (error) {
+      notify((error as Error).message, 'error');
+    }
+  };
+
+  const remove = async (job: AutomationRow) => {
+    try {
+      await api.delete(`/automations/${job.id}`);
+      await load();
+      await refresh();
+      notify('Automation deleted');
+    } catch (error) {
+      notify((error as Error).message, 'error');
+    }
+  };
+
+  return (
+    <div className="stack">
+      <Panel
+        title="Automations"
+        subtitle="Run in the background while KAAL is open — no cloud required"
+        actions={
+          <button className="btn primary small" onClick={() => setAdding(true)}>
+            <Icon name="plus" size={14} /> New automation
+          </button>
+        }
+        tight
+      >
+        {jobs.length === 0 ? (
+          <Empty title="No automations" icon="automations">
+            Schedule a cron job or react to an event. Each run records its steps, output and errors.
+          </Empty>
+        ) : (
+          <div className="list">
+            {jobs.map((job) => (
+              <div className="stack" key={job.id} style={{ gap: 8 }}>
+                <div className="list-row">
+                  <div className="grow">
+                    <div className="list-title">{job.name}</div>
+                    <div className="list-meta">
+                      {describe(job)} · next {formatTime(job.nextRunAt)} · last{' '}
+                      {job.lastStatus ?? 'never'}
+                    </div>
+                  </div>
+                  <Badge tone={job.enabled ? 'green' : 'amber'}>
+                    {job.enabled ? 'enabled' : 'paused'}
+                  </Badge>
+                  <button className="btn small" onClick={() => void runNow(job)}>
+                    <Icon name="play" size={12} /> Run
+                  </button>
+                  <button className="btn small" onClick={() => void history(job)}>
+                    History
+                  </button>
+                  <button className="icon-btn" aria-label="Delete automation" onClick={() => void remove(job)}>
+                    <Icon name="trash" size={13} />
+                  </button>
+                </div>
+                {runs[job.id] && (
+                  <div className="list" style={{ marginLeft: 14 }}>
+                    {runs[job.id].length === 0 ? (
+                      <span className="hint">No runs recorded.</span>
+                    ) : (
+                      runs[job.id].map((run) => (
+                        <div className="list-row" key={run.id}>
+                          <Badge tone={run.status === 'succeeded' ? 'green' : 'red'}>
+                            {run.status}
+                          </Badge>
+                          <div className="grow">
+                            <div className="list-meta">
+                              {formatTime(run.startedAt)} → {formatTime(run.finishedAt)}
+                            </div>
+                            <div className="list-title" style={{ fontWeight: 400 }}>
+                              {run.error ?? run.output ?? ''}
+                            </div>
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </Panel>
+
+      {adding && (
+        <Modal
+          title="New automation"
+          subtitle="Triggers and steps are validated before saving"
+          onClose={() => setAdding(false)}
+          wide
+        >
+          <div className="stack">
+            <div className="grid cols-2">
+              <Field label="Name">
+                <input
+                  className="input"
+                  value={form.name}
+                  onChange={(event) => setForm({ ...form, name: event.target.value })}
+                  placeholder="Morning briefing"
+                />
+              </Field>
+              <Field label="Trigger">
+                <select
+                  className="select"
+                  value={form.trigger}
+                  onChange={(event) => setForm({ ...form, trigger: event.target.value })}
+                >
+                  <option value="schedule">Schedule (cron)</option>
+                  <option value="event">Event</option>
+                  <option value="manual">Manual only</option>
+                </select>
+              </Field>
+            </div>
+            {form.trigger === 'schedule' && (
+              <Field label="Cron expression" hint="minute hour day month weekday — e.g. 0 9 * * 1-5">
+                <input
+                  className="input mono"
+                  value={form.cron}
+                  onChange={(event) => setForm({ ...form, cron: event.target.value })}
+                />
+              </Field>
+            )}
+            {form.trigger === 'event' && (
+              <div className="grid cols-2">
+                <Field label="Source">
+                  <input
+                    className="input"
+                    value={form.source}
+                    onChange={(event) => setForm({ ...form, source: event.target.value })}
+                  />
+                </Field>
+                <Field label="Event key">
+                  <input
+                    className="input"
+                    value={form.key}
+                    onChange={(event) => setForm({ ...form, key: event.target.value })}
+                  />
+                </Field>
+              </div>
+            )}
+            <Field label="Description">
+              <input
+                className="input"
+                value={form.description}
+                onChange={(event) => setForm({ ...form, description: event.target.value })}
+              />
+            </Field>
+            <div className="divider" />
+            <div className="grid cols-2">
+              <Field label="Step tool">
+                <select
+                  className="select"
+                  value={form.tool}
+                  onChange={(event) => setForm({ ...form, tool: event.target.value })}
+                >
+                  {tools.map((tool) => (
+                    <option key={tool.name} value={tool.name}>
+                      {tool.name}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              <Field label="Arguments (JSON)">
+                <input
+                  className="input mono"
+                  value={form.args}
+                  onChange={(event) => setForm({ ...form, args: event.target.value })}
+                />
+              </Field>
+            </div>
+            <div className="row end">
+              <button className="btn" onClick={() => setAdding(false)}>
+                Cancel
+              </button>
+              <button
+                className="btn primary"
+                disabled={busy || !form.name.trim()}
+                onClick={() => void create()}
+              >
+                {busy ? 'Saving…' : 'Create'}
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
+    </div>
+  );
+}

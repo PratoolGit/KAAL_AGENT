@@ -1,0 +1,249 @@
+export type NavKey =
+  | 'home'
+  | 'chat'
+  | 'live'
+  | 'tasks'
+  | 'agents'
+  | 'memory'
+  | 'integrations'
+  | 'mcp'
+  | 'automations'
+  | 'activity'
+  | 'settings';
+
+export interface Snapshot {
+  version: string;
+  platform: string;
+  dataDir: string;
+  conversations: number;
+  memories: number;
+  tools: number;
+  providers: number;
+  automations: number;
+  mcpServers: number;
+  integrations: number;
+  schedulerRunning: boolean;
+  startupSupported: boolean;
+  vault: string;
+}
+
+export interface ModelRow {
+  id: string;
+  displayName: string;
+  providerId: string;
+  contextWindow: number;
+  vision: boolean;
+  tools: boolean;
+  enabled: boolean;
+}
+
+export interface ProviderRow {
+  id: string;
+  kind: string;
+  name: string;
+  baseUrl: string;
+  enabled: boolean;
+  hasKey: boolean;
+  models: ModelRow[];
+}
+
+export interface ProviderKindRow {
+  id: string;
+  name: string;
+  defaultBaseUrl: string;
+  requiresKey: boolean;
+}
+
+export interface Settings {
+  theme: string;
+  defaultModel: string | null;
+  routingMode: 'automatic' | 'manual' | 'cheapest' | 'fastest' | 'best';
+  agentMode: 'ask' | 'plan' | 'execute' | 'autonomous';
+  autonomyLevel: number;
+  onboardingComplete: boolean;
+  launchAtStartup: boolean;
+  minimizeToTray: boolean;
+  telemetryEnabled: boolean;
+  syncEnabled: boolean;
+  maxContextTokens: number;
+  dailyBudgetUsd: number;
+  voice: {
+    inputDevice: string | null;
+    outputDevice: string | null;
+    sttProvider: string;
+    ttsProvider: string;
+    ttsVoice: string | null;
+    wakeWord: string | null;
+    pushToTalk: boolean;
+    handsFree: boolean;
+    bargeIn: boolean;
+    speechRate: number;
+  };
+}
+
+export interface Bootstrap {
+  snapshot: Snapshot;
+  settings: Settings;
+  providers: ProviderRow[];
+  models: ModelRow[];
+  toolCount: number;
+  capabilities: { platform: string; computer: boolean; credentialManager: boolean };
+}
+
+export interface Conversation {
+  id: string;
+  title: string;
+  model: string | null;
+  pinned: boolean;
+  archived: boolean;
+  messageCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Message {
+  id: string;
+  conversationId: string;
+  role: 'user' | 'assistant' | 'system' | 'tool';
+  content: string;
+  model: string | null;
+  status: string;
+  createdAt: string;
+}
+
+export interface ChatEvent {
+  type: 'meta' | 'delta' | 'reasoning' | 'tool_call' | 'usage' | 'done' | 'error' | 'approval';
+  conversationId?: string;
+  text?: string;
+  content?: string;
+  message?: string;
+  model?: string;
+  provider?: string;
+  reason?: string;
+  mode?: string;
+  name?: string;
+  arguments?: unknown;
+  verification?: string | null;
+  taskId?: string;
+  status?: string;
+  tokensIn?: number;
+  tokensOut?: number;
+}
+
+export interface MemoryRow {
+  id: string;
+  kind: string;
+  content: string;
+  summary: string | null;
+  tags: string[];
+  importance: number;
+  confidence: number;
+  createdAt: string;
+  updatedAt: string;
+  expiresAt: string | null;
+}
+
+export interface TaskRow {
+  id: string;
+  objective: string;
+  mode: string;
+  status: string;
+  createdAt: string;
+  updatedAt: string;
+  error: string | null;
+}
+
+export interface TaskStep {
+  id: string;
+  taskId: string;
+  index: number;
+  title: string;
+  tool: string | null;
+  status: string;
+  output: string | null;
+  error: string | null;
+  startedAt: string | null;
+  finishedAt: string | null;
+}
+
+export interface ToolRow {
+  name: string;
+  description: string;
+  category: string;
+  risk: string;
+  requiresApproval: boolean;
+  source: string;
+}
+
+export interface AutomationRow {
+  id: string;
+  name: string;
+  description: string | null;
+  trigger: { type: string; cron?: string; timezone?: string; source?: string; key?: string };
+  steps: WorkflowStep[];
+  enabled: boolean;
+  lastRunAt: string | null;
+  nextRunAt: string | null;
+  lastStatus: string | null;
+}
+
+export interface WorkflowStep {
+  id: string;
+  title: string;
+  tool: string;
+  arguments: Record<string, unknown>;
+  condition: string | null;
+  retries: number;
+  continueOnError: boolean;
+}
+
+export interface McpRow {
+  id: string;
+  name: string;
+  transport: 'stdio' | 'http';
+  command: string | null;
+  args: string[];
+  url: string | null;
+  enabled: boolean;
+  trusted: boolean;
+  running: boolean;
+}
+
+export interface IntegrationCatalogRow {
+  kind: string;
+  name: string;
+  description: string;
+  auth: string;
+  settings: string[];
+}
+
+export interface IntegrationRow {
+  id: string;
+  kind: string;
+  name: string;
+  enabled: boolean;
+  connected: boolean;
+  settings: Record<string, string>;
+  lastError: string | null;
+  lastCheckedAt: string | null;
+}
+
+export interface ActivityRow {
+  id: number;
+  kind: string;
+  actor: string;
+  summary: string;
+  detail: string | null;
+  success: boolean;
+  createdAt: string;
+}
+
+export interface AuditRow {
+  id: string;
+  action: string;
+  category: string;
+  target: string | null;
+  outcome: string;
+  detail: string | null;
+  createdAt: string;
+}
