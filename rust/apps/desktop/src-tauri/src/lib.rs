@@ -30,10 +30,7 @@ pub fn run() {
                 .path()
                 .resolve("web-dist", tauri::path::BaseDirectory::Resource)?;
             if !web_dist.join("index.html").is_file() {
-                let message = format!(
-                    "Packaged KAAL frontend is missing: {}",
-                    web_dist.display()
-                );
+                let message = format!("Packaged KAAL frontend is missing: {}", web_dist.display());
                 write_startup_log(&default_data_dir(), &message);
                 return Err(std::io::Error::new(std::io::ErrorKind::NotFound, message).into());
             }
@@ -43,9 +40,10 @@ pub fn run() {
             // startup and displaying a dead 127.0.0.1 page.
             let (listener, port) = free_port()?;
             let data_dir = default_data_dir();
-            let state = match tauri::async_runtime::block_on(
-                AppState::bootstrap(data_dir.clone(), token),
-            ) {
+            let state = match tauri::async_runtime::block_on(AppState::bootstrap(
+                data_dir.clone(),
+                token,
+            )) {
                 Ok(state) => state,
                 Err(error) => {
                     let message = format!("KAAL core failed to start: {error}");
@@ -60,7 +58,10 @@ pub fn run() {
                 let listener = match tokio::net::TcpListener::from_std(listener) {
                     Ok(listener) => listener,
                     Err(error) => {
-                        write_startup_log(&log_dir, &format!("KAAL listener setup failed: {error}"));
+                        write_startup_log(
+                            &log_dir,
+                            &format!("KAAL listener setup failed: {error}"),
+                        );
                         return;
                     }
                 };
@@ -160,7 +161,6 @@ fn minimize_to_tray(app: &tauri::AppHandle) -> bool {
         .unwrap_or(false)
 }
 
-
 /// Persist startup diagnostics without opening a console window.
 fn write_startup_log(data_dir: &std::path::Path, message: &str) {
     use std::io::Write;
@@ -169,12 +169,11 @@ fn write_startup_log(data_dir: &std::path::Path, message: &str) {
         return;
     }
     let path = log_dir.join("desktop.log");
-    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
-        let _ = writeln!(
-            file,
-            "[{}] {}",
-            chrono::Utc::now().to_rfc3339(),
-            message
-        );
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = writeln!(file, "[{}] {}", chrono::Utc::now().to_rfc3339(), message);
     }
 }
