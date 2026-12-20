@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.2.0
+
+### Added
+
+- Nine specialized agent roles (`planner`, `research`, `verifier`, `files`, `coding`,
+  `browser`, `computer`, `data`, `automation`). Roles scope the tool registry in Rust
+  before the provider call, so the model never sees tools its role cannot use.
+- `GET /api/agents` and an optional `agent` field on `POST /api/chat`.
+- Role picker in Chat and a delegation panel with a live run log in Agents.
+
+### Fixed
+
+- `App.tsx` no longer fails to parse, so the packaged frontend builds.
+- `tools/mock-provider.py` accepts a port argument.
+- Desktop startup: GUI subsystem, core before window, bundled `web-dist` resource.
+
 ## 0.1.0
 
 ### Added

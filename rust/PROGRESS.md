@@ -1,3 +1,10 @@
+## 0.2.0 — agentic expansion on main
+
+- `main` is the single development branch; the Rust rebuild and the desktop startup
+  work were merged from `rust-rebuild` (PR #5) and the roles work from `main-agentic`.
+- Added `crates/kaal-agent/src/roles.rs`, `GET /api/agents`, role-scoped chat.
+- Fixed the `App.tsx` parse break that made the packaged UI fail to build.
+
 # KAAL Rust rebuild — progress
 
 Updated: 2026-12-20 · version 0.1.0
