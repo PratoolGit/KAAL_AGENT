@@ -240,6 +240,13 @@ pub struct WindowsCredentialStore {
 }
 
 #[cfg(windows)]
+impl Default for WindowsCredentialStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(windows)]
 impl WindowsCredentialStore {
     pub fn new() -> Self {
         Self {
