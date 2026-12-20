@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use kaal_api::{AppState, default_data_dir, router};
+use kaal_api::{AppState, default_data_dir, router_with_dist};
 use tauri::{
     Manager, WebviewUrl, WebviewWindowBuilder,
     menu::{Menu, MenuItem},
@@ -24,19 +24,41 @@ pub fn run() {
 
     tauri::Builder::default()
         .setup(move |app| {
+            // Resolve assets from the installed Tauri resource directory. Never
+            // rely on the process working directory (which differs for shortcuts).
+            let web_dist = app
+                .path()
+                .resolve("web-dist", tauri::path::BaseDirectory::Resource)?;
+            if !web_dist.join("index.html").is_file() {
+                let message = format!(
+                    "Packaged KAAL frontend is missing: {}",
+                    web_dist.display()
+                );
+                write_startup_log(&default_data_dir(), &message);
+                return Err(std::io::Error::new(std::io::ErrorKind::NotFound, message).into());
+            }
+
+            // Complete core initialization and bind the loopback listener before
+            // showing the window. This prevents WebView from racing the server
+            // startup and displaying a dead 127.0.0.1 page.
             let (listener, port) = free_port()?;
             let data_dir = default_data_dir();
+            let state = match tauri::async_runtime::block_on(
+                AppState::bootstrap(data_dir.clone(), token),
+            ) {
+                Ok(state) => state,
+                Err(error) => {
+                    let message = format!("KAAL core failed to start: {error}");
+                    write_startup_log(&data_dir, &message);
+                    return Err(std::io::Error::other(message).into());
+                }
+            };
+            let listener = tokio::net::TcpListener::from_std(listener)?;
+            let server_router = router_with_dist(Arc::clone(&state), web_dist);
+            let log_dir = data_dir.clone();
             tauri::async_runtime::spawn(async move {
-                match AppState::bootstrap(data_dir, token).await {
-                    Ok(state) => {
-                        let listener = tokio::net::TcpListener::from_std(listener)
-                            .expect("listener converts to tokio");
-                        if let Err(error) = axum::serve(listener, router(Arc::clone(&state))).await
-                        {
-                            eprintln!("kaal core stopped: {error}");
-                        }
-                    }
-                    Err(error) => eprintln!("kaal core failed to start: {error}"),
+                if let Err(error) = axum::serve(listener, server_router).await {
+                    write_startup_log(&log_dir, &format!("KAAL HTTP server stopped: {error}"));
                 }
             });
 
@@ -129,4 +151,23 @@ fn minimize_to_tray(app: &tauri::AppHandle) -> bool {
         .and_then(|settings| settings.get("minimizeToTray"))
         .and_then(|value| value.as_bool())
         .unwrap_or(false)
+}
+
+
+/// Persist startup diagnostics without opening a console window.
+fn write_startup_log(data_dir: &std::path::Path, message: &str) {
+    use std::io::Write;
+    let log_dir = data_dir.join("logs");
+    if std::fs::create_dir_all(&log_dir).is_err() {
+        return;
+    }
+    let path = log_dir.join("desktop.log");
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(
+            file,
+            "[{}] {}",
+            chrono::Utc::now().to_rfc3339(),
+            message
+        );
+    }
 }
