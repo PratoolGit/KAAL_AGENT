@@ -91,6 +91,13 @@ type ApiResult = std::result::Result<Json<Value>, ApiError>;
 // ---------------------------------------------------------------------------
 
 pub fn router(state: Arc<AppState>) -> Router {
+    router_with_dist(state, web_dist())
+}
+
+/// Build the HTTP application using an explicit frontend directory. The
+/// desktop bundle resolves this from Tauri's packaged resources, never from
+/// the process working directory.
+pub fn router_with_dist(state: Arc<AppState>, dist: std::path::PathBuf) -> Router {
     let api = Router::new()
         .route("/health", get(health))
         .route("/bootstrap", get(bootstrap))
@@ -145,7 +152,6 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route_layer(middleware::from_fn_with_state(state.clone(), authorize))
         .with_state(state.clone());
 
-    let dist = web_dist();
     Router::new().nest("/api", api).fallback_service(
         ServeDir::new(&dist).not_found_service(ServeFile::new(dist.join("index.html"))),
     )
