@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { api, ApiError, hasToken } from './api';
+import { useCallback, useEffect, useState } from 'react';
+import { api, hasToken } from './api';
 import type { Bootstrap, NavKey } from './types';
 import { Icon } from './icons';
 import { Badge, Spinner } from './components/ui';
@@ -66,8 +66,29 @@ export default function App() {
 
   useEffect(() => {
     let cancelled = false;
-    async function load() {
-      if (!hasToken()) {
+    if (!hasToken()) {
+      setLoading(false);
+      return;
+    }
+    void api
+      .get<Bootstrap>('/bootstrap')
+      .then((data) => {
+        if (cancelled) return;
+        setBoot(data);
+        setError(null);
+      })
+      .catch((failure: Error) => {
+        if (!cancelled) setError(failure.message);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  if (!hasToken()) {
     return (
       <div className="overlay">
         <div className="modal">
@@ -112,6 +133,7 @@ export default function App() {
     );
   }
 
+  const current = NAV.find((item) => item.key === view) ?? NAV[0]!;
   const activeModel =
     boot.settings.defaultModel ?? boot.models.find((model) => model.enabled)?.id ?? 'auto';
   const providerCount = boot.providers.length;

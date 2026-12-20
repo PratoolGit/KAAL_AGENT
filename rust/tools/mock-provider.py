@@ -135,6 +135,10 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    server = ThreadingHTTPServer(("127.0.0.1", 18080), Handler)
-    print("mock provider listening on http://127.0.0.1:18080/v1", flush=True)
+    import os
+    import sys
+
+    port = int(sys.argv[1]) if len(sys.argv) > 1 else int(os.environ.get("KAAL_MOCK_PORT", "18080"))
+    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    print(f"mock provider listening on http://127.0.0.1:{port}/v1", flush=True)
     server.serve_forever()

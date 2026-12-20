@@ -133,6 +133,24 @@ impl ToolRegistry {
         self.tools.read().contains_key(name)
     }
 
+    /// A registry holding only the tools accepted by `keep`. Used to scope a
+    /// run to one agent role without touching the shared registry.
+    pub fn subset(&self, keep: impl Fn(&str) -> bool) -> ToolRegistry {
+        let disabled = self.disabled.read().clone();
+        let tools = self.tools.read();
+        ToolRegistry {
+            tools: RwLock::new(
+                tools
+                    .iter()
+                    .filter(|(name, _)| keep(name.as_str()))
+                    .map(|(name, tool)| (name.clone(), tool.clone()))
+                    .collect(),
+            ),
+            disabled: RwLock::new(disabled),
+            timeout: self.timeout,
+        }
+    }
+
     pub fn specs(&self) -> Vec<ToolSpec> {
         let disabled = self.disabled.read();
         self.tools

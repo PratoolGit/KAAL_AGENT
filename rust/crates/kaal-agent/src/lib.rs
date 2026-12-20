@@ -23,6 +23,9 @@ use tokio_util::sync::CancellationToken;
 
 pub mod chat;
 pub mod prompt;
+pub mod roles;
+
+pub use roles::{AgentRole, ROLES, role, scope_registry};
 
 pub use chat::{ChatTurn, ChatTurnResult};
 

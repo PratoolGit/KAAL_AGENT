@@ -72,7 +72,7 @@ export const api = {
 
 /** Stream a chat turn over SSE; resolves when the server closes the stream. */
 export async function streamChat(
-  body: { conversationId?: string; text: string; model?: string; mode?: string },
+  body: { conversationId?: string; text: string; model?: string; mode?: string; agent?: string },
   onEvent: (event: ChatEvent) => void,
   signal?: AbortSignal,
 ): Promise<void> {

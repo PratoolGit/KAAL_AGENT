@@ -17,12 +17,22 @@ backed by an in-process Rust core — no Python, Node, Docker, Postgres or Redis
   optional multi-model critic/judge orchestration.
 - **Real agent loop** — plan, permission check, execute, verify, recover; approvals,
   cancellation, retries, persisted steps.
+- **Specialized agents** — planning, research, verification, files, coding, browser,
+  computer-use, data and automation roles, each with a scoped tool set and step budget.
 - **Memory** — working, episodic, semantic, preference and procedural, with extraction,
   dedupe, supersession, expiry and export.
 - **Voice** — push-to-talk and hands-free Live Talk with VAD, barge-in and streaming speech.
 - **Windows control** — screenshots, OCR, UI Automation, windows, launch, input, clipboard,
   all permission-gated and audited.
 - **Browser (CDP), MCP (stdio + HTTP), integrations, automations, sync, signed updates.**
+
+## Desktop-first, no terminal
+
+`KAAL.exe` is a Windows GUI binary: it starts the Rust core in-process on an
+ephemeral loopback port with a per-launch token, waits for the core to answer, then
+opens its own window on that port. There is no console window, no browser tab, no
+manual server start and no token to copy. The same UI can be opened in a browser for
+development by running `cargo run -p kaal-api` and visiting the printed URL.
 
 ## Quick start
 
