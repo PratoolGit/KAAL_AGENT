@@ -305,40 +305,41 @@ fn walk(
 
 extern "system" fn enum_window(hwnd: HWND, lparam: LPARAM) -> windows_sys::core::BOOL {
     unsafe {
-    let windows = &mut *(lparam as *mut Vec<WindowInfo>);
-    if IsWindowVisible(hwnd) == 0 {
-        return TRUE;
-    }
-    let length = GetWindowTextLengthW(hwnd);
-    if length <= 0 {
-        return TRUE;
-    }
-    let mut buffer = vec![0u16; length as usize + 1];
-    let written = GetWindowTextW(hwnd, buffer.as_mut_ptr(), buffer.len() as i32);
-    if written <= 0 {
-        return TRUE;
-    }
-    let title = String::from_utf16_lossy(&buffer[..written as usize]);
-    if title.trim().is_empty() {
-        return TRUE;
-    }
-    let mut class_buffer = vec![0u16; 256];
-    let class_length = GetClassNameW(hwnd, class_buffer.as_mut_ptr(), class_buffer.len() as i32);
-    let class_name = if class_length > 0 {
-        String::from_utf16_lossy(&class_buffer[..class_length as usize])
-    } else {
-        String::new()
-    };
-    let mut process_id = 0u32;
-    GetWindowThreadProcessId(hwnd, &mut process_id);
-    windows.push(WindowInfo {
-        handle: hwnd as usize as u64,
-        title,
-        class_name,
-        process_id,
-        visible: true,
-    });
-    TRUE
+        let windows = &mut *(lparam as *mut Vec<WindowInfo>);
+        if IsWindowVisible(hwnd) == 0 {
+            return TRUE;
+        }
+        let length = GetWindowTextLengthW(hwnd);
+        if length <= 0 {
+            return TRUE;
+        }
+        let mut buffer = vec![0u16; length as usize + 1];
+        let written = GetWindowTextW(hwnd, buffer.as_mut_ptr(), buffer.len() as i32);
+        if written <= 0 {
+            return TRUE;
+        }
+        let title = String::from_utf16_lossy(&buffer[..written as usize]);
+        if title.trim().is_empty() {
+            return TRUE;
+        }
+        let mut class_buffer = vec![0u16; 256];
+        let class_length =
+            GetClassNameW(hwnd, class_buffer.as_mut_ptr(), class_buffer.len() as i32);
+        let class_name = if class_length > 0 {
+            String::from_utf16_lossy(&class_buffer[..class_length as usize])
+        } else {
+            String::new()
+        };
+        let mut process_id = 0u32;
+        GetWindowThreadProcessId(hwnd, &mut process_id);
+        windows.push(WindowInfo {
+            handle: hwnd as usize as u64,
+            title,
+            class_name,
+            process_id,
+            visible: true,
+        });
+        TRUE
     }
 }
 

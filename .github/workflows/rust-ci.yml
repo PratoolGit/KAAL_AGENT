@@ -27,6 +27,8 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
       - name: Linux build deps for the Tauri shell
         if: runner.os == 'Linux'
         run: |
