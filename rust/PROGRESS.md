@@ -15,7 +15,8 @@ Updated: 2026-12-20 · version 0.1.0
 | Frontend `vite build` | pass (296 KB JS, 17 KB CSS) |
 | Core API smoke test (providers, discovery, SSE chat, memory, automations) | pass |
 | Browser UI smoke test (Home, Chat stream, Tasks, Automations) | pass |
-| Windows installer build | configured in CI, not run here (no Windows host) |
+| Windows installer build | pass on `windows-latest` (run 50602830866) |
+| Release `v0.1.0-rc.2` assets | `KAAL_0.1.0_x64-setup.exe` 6.2 MB, `KAAL_0.1.0_x64_en-US.msi` 8.9 MB, `KAAL-Portable-x64.zip` 8.8 MB |
 
 ## Measured performance (Linux x86_64 release, 4 vCPU)
 
@@ -65,15 +66,15 @@ Updated: 2026-12-20 · version 0.1.0
   Ed25519 signed updates; lazy startup and bounded channels.
 - **M16** Tests and docs: 225 Rust tests, 10 frontend tests, end-to-end API tests with a
   stub provider; full doc set in `docs/`.
-- **M17** Installers: NSIS + MSI + portable zip produced by
-  `.github/workflows/windows-build.yml` on `windows-latest`.
-- **M18** Release: tag-driven GitHub release upload configured; publishing requires the
-  Windows CI run to finish.
+- **M17** Installers: NSIS, MSI and the portable zip were built on `windows-latest`
+  and attached to the `v0.1.0-rc.2` prerelease.
+- **M18** Release: `v0.1.0-rc.2` published as a prerelease with all three artifacts.
+  The release is unsigned and was not installed on a clean Windows VM yet.
 
 ## Known limitations
 
-- Windows-only paths (installer, Credential Manager, UI Automation, GDI capture) are
-  implemented but unverified in this Linux container; they are exercised by Windows CI.
+- Windows CI now compiles, lints and tests the Windows-only paths, and produced the
+  installers, but no one has installed them on a real Windows 11 machine yet.
 - Screen capture uses GDI; Windows Graphics Capture is not wired yet.
 - Integration connectors were tested against stubs, not live accounts (no credentials).
 - The Tauri desktop window was not launched here (no display server); the same frontend
