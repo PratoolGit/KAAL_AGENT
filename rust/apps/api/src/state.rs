@@ -521,7 +521,7 @@ pub fn map_kind(kind: kaal_core::IntegrationKind) -> kaal_integrations::Integrat
 fn default_backend() -> Arc<dyn ComputerBackend> {
     #[cfg(windows)]
     {
-        kaal_computer::windows::WindowsBackend::new()
+        Arc::new(kaal_computer::windows::WindowsBackend::new())
     }
     #[cfg(not(windows))]
     {
