@@ -1,13 +1,46 @@
-## 0.2.0 — agentic expansion on main
+## 0.2.0 — released
 
-- `main` is the single development branch; the Rust rebuild and the desktop startup
-  work were merged from `rust-rebuild` (PR #5) and the roles work from `main-agentic`.
-- Added `crates/kaal-agent/src/roles.rs`, `GET /api/agents`, role-scoped chat.
-- Fixed the `App.tsx` parse break that made the packaged UI fail to build.
+Published: <https://github.com/PratoolGit/KAAL_AGENT/releases/tag/v0.2.0> (run 50612362601, tag `v0.2.0`, commit on `main`).
+
+| Artifact | Size | Verified |
+| --- | --- | --- |
+| `KAAL_0.2.0_x64-setup.exe` (NSIS) | 6.34 MB | built on `windows-latest`, uploaded by the workflow |
+| `KAAL_0.2.0_x64_en-US.msi` (WiX) | 8.99 MB | built on `windows-latest`, uploaded by the workflow |
+| `KAAL-Portable-x64.zip` | 8.94 MB | downloaded and inspected: `KAAL.exe` (x86-64 PE, subsystem 2 = GUI, no console), `resources/web-dist/` with the 0.2.0 bundle, `LICENSE`, `README.md` |
+
+### What 0.2.0 adds
+
+- Nine specialized agent roles with least-privilege tool scoping in Rust
+  (`crates/kaal-agent/src/roles.rs`), `GET /api/agents`, and an optional `agent`
+  field on `POST /api/chat`.
+- Chat role picker and an Agents delegation panel with a live run log.
+- Repaired `App.tsx` bootstrap, so the packaged frontend builds again.
+- Desktop-first startup: `KAAL.exe` is a GUI binary that boots the core, waits for it,
+  then opens its own window with a per-launch token — no console, no browser, no token
+  to copy.
+- `tools/mock-provider.py` accepts a port argument.
+
+### Verification for 0.2.0
+
+| Check | Result |
+| --- | --- |
+| `cargo test --workspace` | 230 passed, 0 failed |
+| `cargo clippy --workspace --all-targets -- -D warnings` | clean |
+| `cargo fmt --all --check` | clean |
+| Frontend `tsc --noEmit` / `vitest run` / `vite build` | pass / 10 passed / pass |
+| CI on PR #6 and PR #7 (ubuntu + windows) | all green |
+| Live delegated run (`POST /api/chat {"agent":"research","mode":"execute"}`) | meta echoed the role, task completed and persisted |
+
+### Branch hygiene
+
+`main` is now the only branch. The seven merged branches (`rust-rebuild`,
+`main-agentic`, `release-0.2.0`, `feat/task-evidence-summaries`,
+`native-windows-audio-discovery`, `voice-provider-fallback-ui`,
+`voice-vad-barge-in-orchestration`) were deleted after their PRs merged.
 
 # KAAL Rust rebuild — progress
 
-Updated: 2026-12-20 · version 0.1.0
+Updated: 2026-12-20 · version 0.2.0
 
 ## Verified state
 
@@ -16,13 +49,13 @@ Updated: 2026-12-20 · version 0.1.0
 | Workspace build (`cargo build --release`) | pass |
 | `cargo fmt --all --check` | pass |
 | `cargo clippy --workspace --all-targets -- -D warnings` | pass, 0 warnings |
-| `cargo test --workspace` | 225 passed, 0 failed |
+| `cargo test --workspace` | 230 passed, 0 failed |
 | Frontend `tsc --noEmit` | pass |
 | Frontend `vitest run` | 10 passed |
 | Frontend `vite build` | pass (296 KB JS, 17 KB CSS) |
 | Core API smoke test (providers, discovery, SSE chat, memory, automations) | pass |
 | Browser UI smoke test (Home, Chat stream, Tasks, Automations) | pass |
-| Windows installer build | pass on `windows-latest` (run 50602830866) |
+| Windows installer build | pass on `windows-latest` (run 50612362601, v0.2.0) |
 | Release `v0.1.0-rc.2` assets | `KAAL_0.1.0_x64-setup.exe` 6.2 MB, `KAAL_0.1.0_x64_en-US.msi` 8.9 MB, `KAAL-Portable-x64.zip` 8.8 MB |
 
 ## Measured performance (Linux x86_64 release, 4 vCPU)
