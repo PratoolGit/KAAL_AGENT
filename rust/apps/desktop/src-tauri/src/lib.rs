@@ -53,10 +53,17 @@ pub fn run() {
                     return Err(std::io::Error::other(message).into());
                 }
             };
-            let listener = tokio::net::TcpListener::from_std(listener)?;
             let server_router = router_with_dist(Arc::clone(&state), web_dist);
             let log_dir = data_dir.clone();
             tauri::async_runtime::spawn(async move {
+                // Tokio's listener conversion must happen inside its runtime.
+                let listener = match tokio::net::TcpListener::from_std(listener) {
+                    Ok(listener) => listener,
+                    Err(error) => {
+                        write_startup_log(&log_dir, &format!("KAAL listener setup failed: {error}"));
+                        return;
+                    }
+                };
                 if let Err(error) = axum::serve(listener, server_router).await {
                     write_startup_log(&log_dir, &format!("KAAL HTTP server stopped: {error}"));
                 }
