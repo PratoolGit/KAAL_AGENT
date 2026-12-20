@@ -7,6 +7,16 @@
 - Windows: WebView2, MSVC build tools, NSIS/WiX for installers
 - Linux: `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `librsvg2-dev` for the Tauri shell
 
+## First build order
+
+The Tauri crate embeds the built frontend at compile time, so build the web bundle
+before compiling the workspace from a fresh clone:
+
+```bash
+cd apps/web && npm install && npm run build && cd ../..
+cargo test --workspace
+```
+
 ## Commands
 
 ```bash
