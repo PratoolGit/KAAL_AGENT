@@ -1,0 +1,33 @@
+[package]
+name = "kaal-automation"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Cron and event-driven workflow automation engine"
+
+[dependencies]
+kaal-core.workspace = true
+kaal-ai.workspace = true
+kaal-memory.workspace = true
+uuid.workspace = true
+kaal-security.workspace = true
+kaal-storage.workspace = true
+kaal-tools.workspace = true
+async-trait.workspace = true
+chrono.workspace = true
+once_cell.workspace = true
+parking_lot.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true }
+tempfile.workspace = true
+serde_json.workspace = true

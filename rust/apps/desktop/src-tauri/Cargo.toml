@@ -1,0 +1,26 @@
+[package]
+name = "kaal-desktop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "KAAL native Windows desktop shell (Tauri 2)"
+
+[lib]
+name = "kaal_desktop"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+kaal-api = { path = "../../api" }
+axum = { version = "0.8", features = ["macros"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "net"] }
+uuid.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+reqwest = { workspace = true, features = ["blocking", "json"] }
+tauri = { version = "2", features = ["tray-icon", "image-png"] }

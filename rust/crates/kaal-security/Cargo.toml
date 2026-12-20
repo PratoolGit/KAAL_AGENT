@@ -1,0 +1,39 @@
+[package]
+name = "kaal-security"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Credential storage, permission policy, audit logging and secret redaction"
+
+[dependencies]
+kaal-core.workspace = true
+aes-gcm.workspace = true
+async-trait.workspace = true
+base64.workspace = true
+chrono.workspace = true
+directories.workspace = true
+hex.workspace = true
+hmac.workspace = true
+once_cell.workspace = true
+parking_lot.workspace = true
+rand.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true }
+tempfile.workspace = true
+serde_json.workspace = true
+
+[target."cfg(windows)".dependencies]
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Security_Credentials"] }

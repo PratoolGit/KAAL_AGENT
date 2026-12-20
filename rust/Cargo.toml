@@ -1,0 +1,88 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/kaal-core",
+  "crates/kaal-security",
+  "crates/kaal-storage",
+  "crates/kaal-ai",
+  "crates/kaal-model-router",
+  "crates/kaal-memory",
+  "crates/kaal-tools",
+  "crates/kaal-agent",
+  "crates/kaal-voice",
+  "crates/kaal-computer",
+  "crates/kaal-browser",
+  "crates/kaal-mcp",
+  "crates/kaal-integrations",
+  "crates/kaal-automation",
+  "crates/kaal-sync",
+  "crates/kaal-realtime",
+  "crates/kaal-updater",
+  "apps/api",
+  "apps/desktop/src-tauri",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "Apache-2.0"
+repository = "https://github.com/PratoolGit/KAAL"
+authors = ["KAAL Contributors"]
+
+[workspace.dependencies]
+kaal-core = { path = "crates/kaal-core" }
+kaal-security = { path = "crates/kaal-security" }
+kaal-storage = { path = "crates/kaal-storage" }
+kaal-ai = { path = "crates/kaal-ai" }
+kaal-model-router = { path = "crates/kaal-model-router" }
+kaal-memory = { path = "crates/kaal-memory" }
+kaal-tools = { path = "crates/kaal-tools" }
+kaal-agent = { path = "crates/kaal-agent" }
+kaal-voice = { path = "crates/kaal-voice" }
+kaal-computer = { path = "crates/kaal-computer" }
+kaal-browser = { path = "crates/kaal-browser" }
+kaal-mcp = { path = "crates/kaal-mcp" }
+kaal-integrations = { path = "crates/kaal-integrations" }
+kaal-automation = { path = "crates/kaal-automation" }
+kaal-sync = { path = "crates/kaal-sync" }
+kaal-realtime = { path = "crates/kaal-realtime" }
+kaal-updater = { path = "crates/kaal-updater" }
+
+aes-gcm = "0.11.1"
+async-trait = "0.1.92"
+base64 = "0.23.1"
+bytes = "1.12.2"
+chrono = { version = "0.4.46", features = ["serde"] }
+directories = "6.0.0"
+ed25519-dalek = "3.0.0"
+futures-util = "0.3.34"
+hex = "0.4.3"
+hmac = "0.13.0"
+once_cell = "1.21.4"
+parking_lot = "0.13.0"
+rand = "0.10.5"
+regex = "1.13.2"
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "stream", "rustls", "charset", "http2"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.11.3"
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite", "postgres", "chrono", "uuid", "migrate", "json"] }
+tempfile = "3.27.0"
+thiserror = "2.0.21"
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "sync", "time", "process", "io-util", "fs", "net"] }
+tokio-tungstenite = "0.30.0"
+tokio-util = "0.7.20"
+tracing = "0.1.45"
+url = "2.5.9"
+uuid = { version = "1.29.3", features = ["v4", "serde"] }
+zeroize = "1.9.2"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"
+
+[profile.dev]
+debug = 1

@@ -1,0 +1,12 @@
+/target
+**/node_modules
+apps/web/dist
+.kaal/
+*.db
+*.db-shm
+*.db-wal
+audit.jsonl
+.env
+.DS_Store
+*.log
+apps/desktop/src-tauri/gen/schemas

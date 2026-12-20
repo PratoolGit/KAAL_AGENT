@@ -1,0 +1,49 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "KAAL",
+  "version": "0.1.0",
+  "identifier": "com.kaal.desktop",
+  "build": {
+    "frontendDist": "../../web/dist"
+  },
+  "app": {
+    "windows": [],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "nsis",
+      "msi"
+    ],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.ico"
+    ],
+    "publisher": "KAAL",
+    "copyright": "KAAL Contributors",
+    "category": "Productivity",
+    "shortDescription": "KAAL — personal AI operating assistant",
+    "longDescription": "KAAL is a local-first personal AI assistant with an agent runtime, long-term memory, voice, MCP, automations and Windows computer control.",
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "installerIcon": "icons/icon.ico",
+        "languages": [
+          "English"
+        ],
+        "displayLanguageSelector": false
+      },
+      "wix": {
+        "language": "en-US"
+      }
+    },
+    "resources": {
+      "../../web/dist/": "web-dist/"
+    }
+  }
+}

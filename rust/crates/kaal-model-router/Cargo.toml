@@ -1,0 +1,25 @@
+[package]
+name = "kaal-model-router"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Automatic model routing and multi-model orchestration"
+
+[dependencies]
+kaal-ai.workspace = true
+kaal-core.workspace = true
+async-trait.workspace = true
+chrono.workspace = true
+parking_lot.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true }
+tempfile.workspace = true
+serde_json.workspace = true
