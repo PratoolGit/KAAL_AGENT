@@ -5,6 +5,10 @@ on:
     branches: [main]
   pull_request:
 
+defaults:
+  run:
+    working-directory: rust
+
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
@@ -52,11 +56,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - working-directory: apps/web
+      - working-directory: rust/apps/web
         run: npm install --no-audit --no-fund
-      - working-directory: apps/web
+      - working-directory: rust/apps/web
         run: npx tsc --noEmit
-      - working-directory: apps/web
+      - working-directory: rust/apps/web
         run: npm run test
-      - working-directory: apps/web
+      - working-directory: rust/apps/web
         run: npm run build
