@@ -19,3 +19,6 @@ apps/desktop/src-tauri/resources/runtime/
 certificate/
 *.pfx
 *.p12
+
+# Agent working notes
+.openhands/
