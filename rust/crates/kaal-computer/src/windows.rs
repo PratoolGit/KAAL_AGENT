@@ -303,7 +303,8 @@ fn walk(
     }
 }
 
-unsafe extern "system" fn enum_window(hwnd: HWND, lparam: LPARAM) -> windows_sys::core::BOOL {
+extern "system" fn enum_window(hwnd: HWND, lparam: LPARAM) -> windows_sys::core::BOOL {
+    unsafe {
     let windows = &mut *(lparam as *mut Vec<WindowInfo>);
     if IsWindowVisible(hwnd) == 0 {
         return TRUE;
@@ -338,6 +339,7 @@ unsafe extern "system" fn enum_window(hwnd: HWND, lparam: LPARAM) -> windows_sys
         visible: true,
     });
     TRUE
+    }
 }
 
 fn capture_screen() -> Result<Screenshot> {
