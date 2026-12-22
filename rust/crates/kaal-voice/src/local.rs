@@ -270,15 +270,18 @@ fn is_executable(path: &Path) -> bool {
     if !meta.is_file() {
         return false;
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        meta.permissions().mode() & 0o111 != 0
-    }
-    #[cfg(not(unix))]
-    {
-        true
-    }
+    executable_bits(&meta)
+}
+
+#[cfg(unix)]
+fn executable_bits(meta: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    meta.permissions().mode() & 0o111 != 0
+}
+
+#[cfg(not(unix))]
+fn executable_bits(_meta: &std::fs::Metadata) -> bool {
+    true
 }
 
 fn with_extension(name: &str) -> Vec<String> {
