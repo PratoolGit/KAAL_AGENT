@@ -458,13 +458,18 @@ pub struct McpTool {
     pub trusted: bool,
 }
 
+/// Registry prefix shared by every tool of one server, e.g. `mcp.files.`.
+pub fn tool_prefix(server_name: &str) -> String {
+    format!("mcp.{}.", sanitize(server_name))
+}
+
 #[async_trait]
 impl Tool for McpTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: format!(
-                "mcp.{}.{}",
-                sanitize(&self.server_name),
+                "{}{}",
+                tool_prefix(&self.server_name),
                 sanitize(&self.tool.name)
             ),
             description: format!("[MCP: {}] {}", self.server_name, self.tool.description),
@@ -578,6 +583,21 @@ impl McpManager {
     }
 }
 
+/// Remote MCP endpoints must be TLS, or loopback for a local sidecar. Checked
+/// before a URL is saved so an invalid one never reaches the network.
+pub fn check_remote_url(url: &str) -> Result<()> {
+    if url.starts_with("https://")
+        || url.starts_with("http://127.0.0.1")
+        || url.starts_with("http://localhost")
+    {
+        Ok(())
+    } else {
+        Err(KaalError::InvalidInput(
+            "remote MCP servers must use https (or http on localhost)".into(),
+        ))
+    }
+}
+
 /// Validate a server configuration before saving it.
 pub fn validate_config(config: &McpServerConfig) -> Result<()> {
     if config.name.trim().is_empty() {
@@ -593,13 +613,7 @@ pub fn validate_config(config: &McpServerConfig) -> Result<()> {
                 ));
             }
         }
-        McpTransportConfig::Http { url, .. } => {
-            if !(url.starts_with("https://") || url.starts_with("http://127.0.0.1")) {
-                return Err(KaalError::InvalidInput(
-                    "remote MCP servers must use https (or http on localhost)".into(),
-                ));
-            }
-        }
+        McpTransportConfig::Http { url, .. } => check_remote_url(url)?,
     }
     Ok(())
 }

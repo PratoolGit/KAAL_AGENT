@@ -85,7 +85,13 @@ export function HomeView({ boot, navigate, notify }: ViewProps) {
         <Stat
           value={connected.length}
           label="Integrations"
-          hint={attention.length ? `${attention.length} need attention` : 'all verified'}
+          hint={
+            attention.length
+              ? `${attention.length} need attention`
+              : integrations.length
+                ? 'all verified'
+                : 'none connected'
+          }
         />
         <Stat value={tasks.length} label="Tasks" hint={`${active.length} active`} />
         <Stat

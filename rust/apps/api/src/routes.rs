@@ -128,6 +128,7 @@ pub fn router_with_dist(state: Arc<AppState>, dist: std::path::PathBuf) -> Route
         .route("/mcp/{id}", delete(delete_mcp))
         .route("/mcp/{id}/start", post(start_mcp))
         .route("/mcp/{id}/stop", post(stop_mcp))
+        .route("/mcp/{id}/reconnect", post(reconnect_mcp))
         .route(
             "/integrations",
             get(list_integrations).post(save_integration),
@@ -965,8 +966,11 @@ async fn automation_runs(State(state): State<Arc<AppState>>, Path(id): Path<Stri
 async fn list_mcp(State(state): State<Arc<AppState>>) -> ApiResult {
     let servers = state.db.list_mcp_servers().await?;
     let running = state.mcp.read();
+    let specs = state.tools.specs();
     Ok(Json(json!({
-        "servers": servers.iter().map(|server| json!({
+        "servers": servers.iter().map(|server| {
+            let prefix = kaal_mcp::tool_prefix(&server.name);
+            json!({
             "id": server.id.as_uuid().to_string(),
             "name": server.name,
             "transport": match server.transport { kaal_core::McpTransport::Stdio => "stdio", _ => "http" },
@@ -976,8 +980,10 @@ async fn list_mcp(State(state): State<Arc<AppState>>) -> ApiResult {
             "enabled": server.enabled,
             "trusted": server.trusted,
             "running": running.contains_key(&server.id.as_uuid().to_string()),
-        })).collect::<Vec<_>>(),
-        "tools": state.tools.specs().iter().filter(|t| t.category == kaal_core::ToolCategory::Mcp).map(|t| json!({
+            "toolCount": specs.iter().filter(|t| t.name.starts_with(&prefix)).count(),
+        })
+        }).collect::<Vec<_>>(),
+        "tools": specs.iter().filter(|t| t.category == kaal_core::ToolCategory::Mcp).map(|t| json!({
             "name": t.name,
             "description": t.description,
         })).collect::<Vec<_>>()
@@ -1012,6 +1018,19 @@ async fn save_mcp(State(state): State<Arc<AppState>>, Json(body): Json<McpBody>)
     }
     if transport == kaal_core::McpTransport::Http && body.url.is_none() {
         return Err(KaalError::InvalidInput("HTTP servers need a url".into()).into());
+    }
+    if body.name.trim().is_empty() {
+        return Err(KaalError::InvalidInput("MCP server name is required".into()).into());
+    }
+    if body
+        .command
+        .as_deref()
+        .is_some_and(|command| command.trim().is_empty())
+    {
+        return Err(KaalError::InvalidInput("stdio MCP servers need a command".into()).into());
+    }
+    if let Some(url) = body.url.as_deref() {
+        kaal_mcp::check_remote_url(url)?;
     }
     let now = chrono::Utc::now();
     let server = kaal_core::McpServerConfig {
@@ -1060,6 +1079,25 @@ async fn start_mcp(State(state): State<Arc<AppState>>, Path(id): Path<String>) -
         .get_mcp_server(id)
         .await?
         .ok_or_else(|| KaalError::NotFound("mcp server".into()))?;
+    let tools = state.start_mcp_server(&server).await?;
+    state.db.set_mcp_enabled(id, true).await?;
+    Ok(Json(json!({ "tools": tools })))
+}
+
+/// Stop and start one server: the only way to pick up a changed command,
+/// environment or token without restarting the whole app.
+async fn reconnect_mcp(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> ApiResult {
+    let id: kaal_core::McpServerId = id
+        .parse()
+        .map_err(|_| KaalError::InvalidInput("invalid server id".into()))?;
+    let server = state
+        .db
+        .get_mcp_server(id)
+        .await?
+        .ok_or_else(|| KaalError::NotFound("mcp server".into()))?;
+    state
+        .stop_mcp_server(&server.id.as_uuid().to_string())
+        .await;
     let tools = state.start_mcp_server(&server).await?;
     state.db.set_mcp_enabled(id, true).await?;
     Ok(Json(json!({ "tools": tools })))

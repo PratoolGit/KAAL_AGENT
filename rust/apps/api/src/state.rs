@@ -321,10 +321,16 @@ impl AppState {
         Ok(tools.len())
     }
 
+    /// Stopping a server also drops its tools: a stopped server must not keep
+    /// advertising callable schemas to the agent.
     pub async fn stop_mcp_server(&self, id: &str) {
         let client = self.mcp.write().remove(id);
         if let Some(client) = client {
+            let removed = self
+                .tools
+                .unregister_prefix(&kaal_mcp::tool_prefix(&client.config.name));
             client.shutdown().await;
+            tracing::info!(server = %client.config.name, tools = removed, "MCP server stopped");
         }
     }
 

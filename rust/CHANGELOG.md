@@ -38,6 +38,18 @@
 - Chat gained dictation and spoken replies; Settings gained a voice picker, speed and
   volume, voice/mic tests, and local whisper paths that persist across restarts.
 
+### Fixed — MCP
+
+- Stopping a server left its tools callable: `stop_mcp_server` now unregisters the
+  `mcp.<server>.` prefix, so the agent only sees tools of running servers.
+- `POST /api/mcp` validated nothing and would try to reach an arbitrary URL. It now
+  requires a name, requires a command for stdio and a URL for HTTP, and refuses
+  remote plain-`http` endpoints (`kaal_mcp::check_remote_url`).
+- Adding `POST /api/mcp/{id}/reconnect` and per-server `toolCount` in
+  `GET /api/mcp` so the UI can show what a server actually exposes.
+- `apps/api/tests/mcp.rs` drives a real stdio server through add → reconnect →
+  stop → delete.
+
 ### Added — UI
 
 - New graphite design system (`styles.css`): consistent spacing, panel headers,

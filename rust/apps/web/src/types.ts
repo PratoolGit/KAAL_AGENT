@@ -211,6 +211,7 @@ export interface McpRow {
   enabled: boolean;
   trusted: boolean;
   running: boolean;
+  toolCount: number;
 }
 
 export interface IntegrationCatalogRow {

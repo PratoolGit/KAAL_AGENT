@@ -71,7 +71,10 @@ fn error_code(body: &Value) -> &str {
 }
 
 fn error_message(body: &Value) -> String {
-    body["error"]["message"].as_str().unwrap_or_default().to_string()
+    body["error"]["message"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string()
 }
 
 #[tokio::test]
@@ -173,7 +176,11 @@ async fn transcription_rejects_broken_audio_and_unknown_providers() {
 async fn empty_recordings_are_refused_before_any_network_call() {
     let harness = harness().await;
     let (status, body) = harness
-        .send("POST", "/api/voice/transcribe", json!({ "audioBase64": "" }))
+        .send(
+            "POST",
+            "/api/voice/transcribe",
+            json!({ "audioBase64": "" }),
+        )
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(error_message(&body).contains("no audio"));
@@ -184,7 +191,12 @@ async fn the_local_probe_points_at_a_real_models_folder() {
     let harness = harness().await;
     let body = harness.get("/api/voice/local").await;
     assert_eq!(body["local"]["available"], json!(false));
-    assert!(!body["local"]["detail"].as_str().unwrap_or_default().is_empty());
+    assert!(
+        !body["local"]["detail"]
+            .as_str()
+            .unwrap_or_default()
+            .is_empty()
+    );
     let dir = body["modelsDir"].as_str().expect("modelsDir");
     assert!(dir.ends_with("models"), "{dir}");
 }
@@ -210,7 +222,11 @@ async fn voice_preferences_round_trip_and_are_clamped() {
 
     // A second patch keeps the earlier values instead of resetting them.
     let (status, _) = harness
-        .send("PATCH", "/api/settings", json!({ "voice": { "bargeIn": false } }))
+        .send(
+            "PATCH",
+            "/api/settings",
+            json!({ "voice": { "bargeIn": false } }),
+        )
         .await;
     assert_eq!(status, StatusCode::OK);
     let saved = harness.get("/api/settings").await;
