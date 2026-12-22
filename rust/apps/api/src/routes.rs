@@ -25,16 +25,17 @@ use kaal_core::{
 };
 use kaal_integrations::Connector;
 use kaal_security::{PermissionPolicy, SecretString};
-use kaal_voice::providers::{SpeechToText, TextToSpeech};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use tower_http::services::{ServeDir, ServeFile};
 
+use kaal_voice::providers::TextToSpeech;
+
 use crate::state::{
-    AppState, BroadcastSink, VERSION, build_connector, parse_provider_id, provider_summary,
-    seed_provider_models, snapshot,
+    AppState, BroadcastSink, VERSION, parse_provider_id, provider_summary, seed_provider_models,
+    snapshot,
 };
 
 // ---------------------------------------------------------------------------
@@ -131,14 +132,24 @@ pub fn router_with_dist(state: Arc<AppState>, dist: std::path::PathBuf) -> Route
             "/integrations",
             get(list_integrations).post(save_integration),
         )
-        .route("/integrations/{id}", delete(delete_integration))
+        .route(
+            "/integrations/{id}",
+            delete(delete_integration).patch(patch_integration),
+        )
         .route("/integrations/{id}/test", post(test_integration))
+        .route(
+            "/integrations/{id}/disconnect",
+            post(disconnect_integration),
+        )
+        .route("/integrations/oauth/providers", get(oauth_providers))
+        .route("/integrations/oauth/start", post(oauth_start))
         .route("/computer/status", get(computer_status))
         .route("/computer/screenshot", post(computer_screenshot))
         .route("/computer/windows", get(computer_windows))
         .route("/voice/transcribe", post(transcribe))
         .route("/voice/synthesize", post(synthesize))
         .route("/voice/status", get(voice_status))
+        .route("/voice/local", get(voice_local))
         .route("/live/respond", post(live_respond))
         .route("/live/speak", post(live_speak))
         .route("/sync/status", get(sync_status))
@@ -153,9 +164,17 @@ pub fn router_with_dist(state: Arc<AppState>, dist: std::path::PathBuf) -> Route
         .route_layer(middleware::from_fn_with_state(state.clone(), authorize))
         .with_state(state.clone());
 
-    Router::new().nest("/api", api).fallback_service(
-        ServeDir::new(&dist).not_found_service(ServeFile::new(dist.join("index.html"))),
-    )
+    // The provider redirects the browser here, so this route cannot require the
+    // session header; the single-use `state` value authenticates it instead.
+    let public = Router::new()
+        .route("/integrations/oauth/callback", get(oauth_callback))
+        .with_state(state.clone());
+
+    Router::new()
+        .nest("/api", api.merge(public))
+        .fallback_service(
+            ServeDir::new(&dist).not_found_service(ServeFile::new(dist.join("index.html"))),
+        )
 }
 
 fn web_dist() -> std::path::PathBuf {
@@ -1068,71 +1087,227 @@ async fn list_integrations(State(state): State<Arc<AppState>>) -> ApiResult {
             "auth": entry.auth,
             "settings": entry.settings,
         })).collect::<Vec<_>>(),
-        "configured": configured.iter().map(|config| json!({
-            "id": config.id.as_uuid().to_string(),
-            "kind": config.kind.as_str(),
-            "name": config.display_name,
-            "enabled": config.enabled,
-            "connected": config.connected,
-            "settings": config.settings,
-            "lastError": config.last_error,
-            "lastCheckedAt": config.last_checked_at,
-        })).collect::<Vec<_>>(),
+        "configured": configured.iter().map(integration_json).collect::<Vec<_>>(),
     })))
+}
+
+/// Status is derived, never optimistic: `connected` only after a verified call.
+fn integration_status(config: &kaal_core::IntegrationConfig) -> &'static str {
+    if !config.enabled {
+        "disabled"
+    } else if config.connected {
+        "connected"
+    } else if config.last_error.is_some() {
+        if config
+            .last_error
+            .as_deref()
+            .is_some_and(|error| error.to_ascii_lowercase().contains("re-author"))
+        {
+            "expired"
+        } else {
+            "error"
+        }
+    } else {
+        "disconnected"
+    }
+}
+
+fn integration_json(config: &kaal_core::IntegrationConfig) -> Value {
+    json!({
+        "id": config.id.as_uuid().to_string(),
+        "kind": config.kind.as_str(),
+        "name": config.display_name,
+        "enabled": config.enabled,
+        "connected": config.connected,
+        "status": integration_status(config),
+        "settings": config.settings,
+        "lastError": config.last_error,
+        "lastCheckedAt": config.last_checked_at,
+        "hasCredential": config.credential_key.is_some(),
+        "actions": action_names(config.kind),
+        "createdAt": config.created_at,
+    })
+}
+
+fn action_names(kind: kaal_core::IntegrationKind) -> Vec<&'static str> {
+    kaal_integrations::catalog_actions(kaal_api_kind(kind))
+}
+
+fn kaal_api_kind(kind: kaal_core::IntegrationKind) -> kaal_integrations::IntegrationKind {
+    crate::state::map_kind(kind)
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct IntegrationBody {
-    kind: String,
+    /// Present when updating an existing integration; absent when creating one.
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
     name: Option<String>,
     #[serde(default)]
-    settings: std::collections::BTreeMap<String, String>,
+    settings: Option<std::collections::BTreeMap<String, String>>,
     #[serde(default)]
     secret: Option<String>,
+    #[serde(default)]
+    enabled: Option<bool>,
 }
 
+/// Create or update an integration.
+///
+/// The credential is written to the vault before anything is persisted, an
+/// existing credential is never dropped by an update that omits the secret, and
+/// the result always records what the provider actually said.
 async fn save_integration(
     State(state): State<Arc<AppState>>,
     Json(body): Json<IntegrationBody>,
 ) -> ApiResult {
-    let kind = kaal_core::IntegrationKind::parse(&body.kind)
-        .ok_or_else(|| KaalError::InvalidInput(format!("unknown integration `{}`", body.kind)))?;
+    let existing = match body.id.as_deref() {
+        Some(id) => {
+            let id: kaal_core::IntegrationId = id
+                .parse()
+                .map_err(|_| KaalError::InvalidInput("invalid integration id".into()))?;
+            Some(
+                state
+                    .db
+                    .get_integration(id)
+                    .await?
+                    .ok_or_else(|| KaalError::NotFound("integration".into()))?,
+            )
+        }
+        None => None,
+    };
+
+    let kind = match (&existing, body.kind.as_deref()) {
+        (Some(config), None) => config.kind,
+        (_, Some(raw)) => kaal_core::IntegrationKind::parse(raw)
+            .ok_or_else(|| KaalError::InvalidInput(format!("unknown integration `{raw}`")))?,
+        (None, None) => {
+            return Err(KaalError::InvalidInput("an integration kind is required".into()).into());
+        }
+    };
+
+    // One live connection per kind: two GitHub accounts would register the same
+    // tool names and silently shadow each other.
+    let connected_same_kind = state
+        .db
+        .list_integrations()
+        .await?
+        .into_iter()
+        .filter(|config| config.kind == kind && config.connected)
+        .find(|config| {
+            existing
+                .as_ref()
+                .map(|current| current.id != config.id)
+                .unwrap_or(true)
+        });
+    if let Some(other) = connected_same_kind {
+        return Err(KaalError::InvalidInput(format!(
+            "`{}` is already connected. Disconnect it before adding another {} connection.",
+            other.display_name,
+            kind.display_name()
+        ))
+        .into());
+    }
+
     let now = chrono::Utc::now();
+    let id = existing
+        .as_ref()
+        .map(|config| config.id)
+        .unwrap_or_else(kaal_core::IntegrationId::new);
     let mut config = kaal_core::IntegrationConfig {
-        id: kaal_core::IntegrationId::new(),
+        id,
         kind,
-        display_name: body.name.unwrap_or_else(|| kind.display_name().to_string()),
-        settings: body.settings,
-        credential_key: None,
-        enabled: true,
+        display_name: body
+            .name
+            .clone()
+            .filter(|name| !name.trim().is_empty())
+            .or_else(|| existing.as_ref().map(|c| c.display_name.clone()))
+            .unwrap_or_else(|| kind.display_name().to_string()),
+        settings: body
+            .settings
+            .clone()
+            .or_else(|| existing.as_ref().map(|c| c.settings.clone()))
+            .unwrap_or_default(),
+        credential_key: existing
+            .as_ref()
+            .and_then(|c| c.credential_key.clone())
+            .or_else(|| Some(format!("integration:{}", id.as_uuid()))),
+        enabled: body.enabled.unwrap_or(true),
         connected: false,
         last_checked_at: None,
         last_error: None,
-        created_at: now,
+        created_at: existing.as_ref().map(|c| c.created_at).unwrap_or(now),
         updated_at: now,
     };
-    if let Some(secret) = body.secret.filter(|s| !s.trim().is_empty()) {
-        let key = format!("integration:{}", config.id.as_uuid());
-        state.vault.set(&key, secret.trim())?;
-        config.credential_key = Some(key);
+
+    if let Some(secret) = body
+        .secret
+        .as_ref()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+    {
+        if let Some(key) = config.credential_key.as_deref() {
+            state.vault.set(key, secret)?;
+        }
     }
-    let connector = build_connector(&config, state.vault.clone(), state.http.clone())?;
-    match connector.test().await {
-        Ok(detail) => {
-            config.connected = true;
-            config.last_error = None;
-            state.db.upsert_integration(&config).await?;
-            for tool in kaal_integrations::integration_tools(&[connector]) {
-                state.tools.register(tool);
-            }
-            Ok(Json(json!({ "integration": config, "detail": detail })))
-        }
+
+    let mapped = kaal_integrations::IntegrationConfig {
+        id: config.id.as_uuid().to_string(),
+        kind: crate::state::map_kind(config.kind),
+        name: config.display_name.clone(),
+        settings: config.settings.clone(),
+        credential_key: config.credential_key.clone(),
+        enabled: config.enabled,
+    };
+    kaal_integrations::validate_config(&mapped)?;
+
+    let detail = verify_and_record_state(&state, &mut config).await;
+    state.db.upsert_integration(&config).await?;
+    Ok(Json(json!({
+        "integration": integration_json(&config),
+        "connected": config.connected,
+        "detail": detail,
+        "error": config.last_error,
+    })))
+}
+
+/// Run the connector's own verification call and record the outcome on `config`.
+/// Registers or removes the agent tools to match the verified state.
+pub async fn verify_and_record_state(
+    state: &Arc<AppState>,
+    config: &mut kaal_core::IntegrationConfig,
+) -> Option<String> {
+    config.last_checked_at = Some(chrono::Utc::now());
+    if !config.enabled {
+        config.connected = false;
+        config.last_error = None;
+        state.unregister_integration_tools(config.kind);
+        return None;
+    }
+    match crate::state::build_connector(config, state.vault.clone(), state.http.clone()) {
         Err(error) => {
+            config.connected = false;
             config.last_error = Some(error.to_string());
-            state.db.upsert_integration(&config).await?;
-            Err(error.into())
+            state.unregister_integration_tools(config.kind);
+            Some(error.to_string())
         }
+        Ok(connector) => match connector.test().await {
+            Ok(detail) => {
+                config.connected = true;
+                config.last_error = None;
+                state.register_integration_tools(&connector);
+                Some(detail)
+            }
+            Err(error) => {
+                config.connected = false;
+                config.last_error = Some(error.to_string());
+                state.unregister_integration_tools(config.kind);
+                Some(error.to_string())
+            }
+        },
     }
 }
 
@@ -1140,15 +1315,56 @@ async fn test_integration(State(state): State<Arc<AppState>>, Path(id): Path<Str
     let id: kaal_core::IntegrationId = id
         .parse()
         .map_err(|_| KaalError::InvalidInput("invalid integration id".into()))?;
-    let config = state
+    let mut config = state
         .db
         .get_integration(id)
         .await?
         .ok_or_else(|| KaalError::NotFound("integration".into()))?;
-    let connector = build_connector(&config, state.vault.clone(), state.http.clone())?;
-    let detail = connector.test().await?;
-    state.db.set_integration_status(id, true, None).await?;
-    Ok(Json(json!({ "ok": true, "detail": detail })))
+    let detail = verify_and_record_state(&state, &mut config).await;
+    state.db.upsert_integration(&config).await?;
+    Ok(Json(json!({
+        "ok": config.connected,
+        "integration": integration_json(&config),
+        "detail": detail,
+        "error": config.last_error,
+    })))
+}
+
+/// Update an existing integration (name, settings, secret, enabled).
+async fn patch_integration(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(mut body): Json<IntegrationBody>,
+) -> ApiResult {
+    body.id = Some(id);
+    save_integration(State(state), Json(body)).await
+}
+
+/// Forget the stored credential but keep the configuration for later reuse.
+async fn disconnect_integration(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> ApiResult {
+    let id: kaal_core::IntegrationId = id
+        .parse()
+        .map_err(|_| KaalError::InvalidInput("invalid integration id".into()))?;
+    let mut config = state
+        .db
+        .get_integration(id)
+        .await?
+        .ok_or_else(|| KaalError::NotFound("integration".into()))?;
+    if let Some(key) = config.credential_key.clone() {
+        state.vault.delete(&key)?;
+    }
+    config.connected = false;
+    config.last_error = None;
+    config.last_checked_at = Some(chrono::Utc::now());
+    config.updated_at = chrono::Utc::now();
+    state.unregister_integration_tools(config.kind);
+    state.db.upsert_integration(&config).await?;
+    Ok(Json(
+        json!({ "integration": integration_json(&config), "disconnected": true }),
+    ))
 }
 
 async fn delete_integration(
@@ -1158,8 +1374,166 @@ async fn delete_integration(
     let id: kaal_core::IntegrationId = id
         .parse()
         .map_err(|_| KaalError::InvalidInput("invalid integration id".into()))?;
+    let config = state
+        .db
+        .get_integration(id)
+        .await?
+        .ok_or_else(|| KaalError::NotFound("integration".into()))?;
+    // Remove the secret and the agent tools before the row, so no orphan secret
+    // and no callable tool survives a deletion.
+    if let Some(key) = config.credential_key.as_deref() {
+        state.vault.delete(key)?;
+    }
+    state.unregister_integration_tools(config.kind);
     state.db.delete_integration(id).await?;
     Ok(Json(json!({ "deleted": true })))
+}
+
+// ---------------------------------------------------------------------------
+// OAuth sign-in
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OAuthStartBody {
+    kind: String,
+    client_id: String,
+    client_secret: String,
+    redirect_uri: String,
+    #[serde(default)]
+    settings: std::collections::BTreeMap<String, String>,
+}
+
+/// Which connectors can be connected with a browser sign-in.
+async fn oauth_providers() -> ApiResult {
+    Ok(Json(json!({
+        "providers": kaal_core::IntegrationKind::ALL
+            .iter()
+            .filter(|kind| crate::oauth::supports(**kind))
+            .map(|kind| json!({
+                "kind": kind.as_str(),
+                "name": kind.display_name(),
+                "scopes": kind.required_scopes(),
+            }))
+            .collect::<Vec<_>>()
+    })))
+}
+
+async fn oauth_start(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<OAuthStartBody>,
+) -> ApiResult {
+    let kind = kaal_core::IntegrationKind::parse(&body.kind)
+        .ok_or_else(|| KaalError::InvalidInput(format!("unknown integration `{}`", body.kind)))?;
+    let flow = state.oauth.start_with_settings(
+        kind,
+        &body.client_id,
+        &body.client_secret,
+        &body.redirect_uri,
+        body.settings,
+    )?;
+    Ok(Json(json!({
+        "url": flow.url,
+        "state": flow.state,
+        "redirectUri": flow.redirect_uri,
+    })))
+}
+
+#[derive(Deserialize)]
+struct OAuthCallbackQuery {
+    state: String,
+    #[serde(default)]
+    code: Option<String>,
+    #[serde(default)]
+    error: Option<String>,
+    #[serde(default)]
+    error_description: Option<String>,
+}
+
+/// Public loopback callback. The single-use `state` value is the credential;
+/// nothing else is accepted, and the secret stays on this machine.
+async fn oauth_callback(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<OAuthCallbackQuery>,
+) -> axum::response::Html<String> {
+    let provider_error = query
+        .error
+        .clone()
+        .or_else(|| query.error_description.clone());
+    let outcome = crate::oauth::complete(
+        &state.oauth,
+        state.http.clone(),
+        &query.state,
+        query.code.as_deref(),
+        provider_error.as_deref(),
+    )
+    .await;
+    match outcome {
+        Err(error) => oauth_page(false, "Connection failed", &error.to_string()),
+        Ok(completed) => {
+            let name = completed.display_name.clone();
+            match crate::oauth::persist(&state, completed).await {
+                Err(error) => oauth_page(false, "Connection failed", &error.to_string()),
+                Ok(config) => {
+                    state.emit(kaal_core::KaalEvent::IntegrationStatus {
+                        integration_id: config.id,
+                        connected: config.connected,
+                        detail: config.last_error.clone(),
+                    });
+                    if config.connected {
+                        oauth_page(
+                            true,
+                            &format!("{name} connected"),
+                            "The account was verified with a real API call. You can close this window.",
+                        )
+                    } else {
+                        oauth_page(
+                            false,
+                            "Signed in, but verification failed",
+                            config.last_error.as_deref().unwrap_or(
+                                "The provider accepted the sign-in but the verification call failed.",
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A self-contained page: no scripts from the network, no reflected markup.
+fn oauth_page(ok: bool, title: &str, detail: &str) -> axum::response::Html<String> {
+    let accent = if ok { "#34d399" } else { "#f87171" };
+    let body = format!(
+        r#"<!doctype html><html><head><meta charset='utf-8'><title>KAAL</title>
+<style>
+  body {{ margin: 0; height: 100vh; display: grid; place-items: center;
+         background: #08090d; color: #eceef5;
+         font-family: 'Segoe UI', system-ui, sans-serif; }}
+  main {{ max-width: 440px; padding: 32px; text-align: center; }}
+  h1 {{ font-size: 18px; font-weight: 600; margin: 0 0 10px; color: {accent}; }}
+  p {{ margin: 0; color: #9aa1b4; font-size: 14px; line-height: 1.6; }}
+  button {{ margin-top: 22px; padding: 9px 18px; border-radius: 10px;
+            border: 1px solid #2a2f3d; background: #161a24; color: #eceef5;
+            font-size: 13px; cursor: pointer; }}
+</style></head><body><main>
+<h1>{title}</h1><p>{detail}</p>
+<button onclick='window.close()'>Close this window</button>
+</main></body></html>"#,
+        accent = accent,
+        title = escape_html(title),
+        detail = escape_html(detail),
+    );
+    axum::response::Html(body)
+}
+
+fn escape_html(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
 }
 
 // ---------------------------------------------------------------------------
@@ -1198,21 +1572,65 @@ async fn computer_windows(State(state): State<Arc<AppState>>) -> ApiResult {
 // Voice
 // ---------------------------------------------------------------------------
 
-async fn voice_status(State(state): State<Arc<AppState>>) -> ApiResult {
-    let providers = state.db.list_providers().await?;
-    let openai = providers.iter().find(|p| p.kind == ProviderKind::OpenAi);
+/// The stored OpenAI key used for Whisper/TTS, when a provider has one.
+async fn openai_voice_key(state: &AppState) -> Option<kaal_security::SecretString> {
+    state
+        .db
+        .list_providers()
+        .await
+        .ok()?
+        .into_iter()
+        .find(|provider| provider.kind == ProviderKind::OpenAi)
+        .and_then(|provider| provider.credential_key)
+        .and_then(|key| state.vault.get(&key).ok().flatten())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct VoiceStatusQuery {
+    /// Reported by the webview, the only place that can see installed voices.
+    #[serde(default)]
+    system_tts: Option<bool>,
+    #[serde(default)]
+    system_stt: Option<bool>,
+}
+
+async fn voice_status(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<VoiceStatusQuery>,
+) -> ApiResult {
+    let voice = state.settings.read().voice.clone();
+    let has_key = openai_voice_key(&state).await.is_some();
+    let capabilities = kaal_voice::capabilities(kaal_voice::Probe {
+        data_dir: &state.data_dir,
+        stt_provider: &voice.stt_provider,
+        tts_provider: &voice.tts_provider,
+        local_binary: voice.local_stt_binary.as_deref(),
+        local_model: voice.local_stt_model.as_deref(),
+        openai_key: has_key,
+        system_tts: query.system_tts,
+        system_stt: query.system_stt,
+    });
     Ok(Json(json!({
-        "stt": openai.is_some(),
-        "tts": openai.is_some(),
-        "provider": openai.map(|p| p.name.clone()),
-        "note": if openai.is_some() {
-            "Speech uses your OpenAI provider (Whisper + TTS)."
-        } else {
-            "Add an OpenAI provider to enable speech recognition and synthesis."
-        },
-        "wakeWord": state.settings.read().voice.wake_word,
-        "handsFree": state.settings.read().voice.hands_free,
+        "capabilities": capabilities,
+        "preferences": voice,
+        "openaiKey": has_key,
+        "wakeWord": voice.wake_word,
+        "handsFree": voice.hands_free,
     })))
+}
+
+/// Re-probe the machine for whisper.cpp after the user installs it.
+async fn voice_local(State(state): State<Arc<AppState>>) -> ApiResult {
+    let voice = state.settings.read().voice.clone();
+    let status = kaal_voice::LocalWhisper::discover(
+        &state.data_dir,
+        voice.local_stt_binary.as_deref(),
+        voice.local_stt_model.as_deref(),
+    );
+    Ok(Json(
+        json!({ "local": status, "modelsDir": state.data_dir.join("models") }),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -1221,43 +1639,92 @@ struct TranscribeBody {
     audio_base64: String,
     #[serde(default)]
     mime: Option<String>,
+    /// Overrides the saved preference for this request.
+    #[serde(default)]
+    provider: Option<String>,
 }
 
 async fn transcribe(
     State(state): State<Arc<AppState>>,
     Json(body): Json<TranscribeBody>,
 ) -> ApiResult {
-    let providers = state.db.list_providers().await?;
-    let provider = providers
-        .iter()
-        .find(|p| p.kind == ProviderKind::OpenAi)
-        .ok_or_else(|| {
-            KaalError::Config("speech needs an OpenAI provider (Settings → Providers)".into())
-        })?;
-    let key = provider
-        .credential_key
-        .as_deref()
-        .and_then(|key| state.vault.get(key).ok().flatten())
-        .ok_or_else(|| KaalError::Auth("OpenAI API key is missing".into()))?;
+    let voice = state.settings.read().voice.clone();
+    let provider = body
+        .provider
+        .clone()
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| voice.stt_provider.clone());
     let bytes = base64::engine::general_purpose::STANDARD
-        .decode(body.audio_base64)
+        .decode(body.audio_base64.trim())
         .map_err(|_| KaalError::InvalidInput("audio is not valid base64".into()))?;
-    let stt = kaal_voice::providers::OpenAiWhisper::new(
-        state.http.clone(),
-        "https://api.openai.com/v1",
-        key,
-        "whisper-1",
+    if bytes.is_empty() {
+        return Err(KaalError::InvalidInput("no audio was captured".into()).into());
+    }
+    let audio = kaal_voice::providers::AudioInput {
+        bytes,
+        mime: body.mime.unwrap_or_else(|| "audio/webm".into()),
+        sample_rate: 16_000,
+    };
+    let local = kaal_voice::LocalWhisper::discover(
+        &state.data_dir,
+        voice.local_stt_binary.as_deref(),
+        voice.local_stt_model.as_deref(),
     );
-    let transcript = stt
-        .transcribe(kaal_voice::providers::AudioInput {
-            bytes,
-            mime: body.mime.unwrap_or_else(|| "audio/webm".into()),
-            sample_rate: 48_000,
-        })
-        .await?;
-    Ok(Json(
-        json!({ "text": transcript.text, "confidence": transcript.confidence }),
-    ))
+    let key = openai_voice_key(&state).await;
+    // `auto` prefers the free local model, then the cloud one, so the endpoint
+    // never demands a key that the machine does not need.
+    let chosen = match provider.as_str() {
+        "local-whisper" => "local-whisper",
+        "openai-whisper" | "openai" => "openai-whisper",
+        "auto" if local.available => "local-whisper",
+        "auto" if key.is_some() => "openai-whisper",
+        "auto" => {
+            return Err(KaalError::Config(format!(
+                "no speech recognizer is available. {} Or add an OpenAI provider key.",
+                local.detail
+            ))
+            .into());
+        }
+        "browser" | "browser-stt" => {
+            return Err(KaalError::InvalidInput(
+                "the system recognizer runs in the window, not through this endpoint".into(),
+            )
+            .into());
+        }
+        other => {
+            return Err(KaalError::InvalidInput(format!(
+                "unknown transcription provider `{other}`"
+            ))
+            .into());
+        }
+    };
+    let stt: Arc<dyn kaal_voice::SpeechToText> = match chosen {
+        "local-whisper" => Arc::new(kaal_voice::LocalWhisper::from_preferences(
+            &state.data_dir,
+            voice.local_stt_binary.as_deref(),
+            voice.local_stt_model.as_deref(),
+        )?),
+        _ => {
+            let key = key.ok_or_else(|| {
+                KaalError::Config(
+                    "cloud transcription needs an OpenAI provider key (Settings → Providers)"
+                        .into(),
+                )
+            })?;
+            Arc::new(kaal_voice::providers::OpenAiWhisper::new(
+                state.http.clone(),
+                "https://api.openai.com/v1",
+                key,
+                "whisper-1",
+            ))
+        }
+    };
+    let transcript = stt.transcribe(audio).await?;
+    Ok(Json(json!({
+        "text": transcript.text,
+        "confidence": transcript.confidence,
+        "provider": chosen,
+    })))
 }
 
 #[derive(Deserialize)]
@@ -1274,26 +1741,18 @@ async fn synthesize(
     State(state): State<Arc<AppState>>,
     Json(body): Json<SynthesizeBody>,
 ) -> ApiResult {
-    let providers = state.db.list_providers().await?;
-    let provider = providers
-        .iter()
-        .find(|p| p.kind == ProviderKind::OpenAi)
-        .ok_or_else(|| {
-            KaalError::Config("speech needs an OpenAI provider (Settings → Providers)".into())
-        })?;
-    let key = provider
-        .credential_key
-        .as_deref()
-        .and_then(|key| state.vault.get(key).ok().flatten())
-        .ok_or_else(|| KaalError::Auth("OpenAI API key is missing".into()))?;
+    let key = openai_voice_key(&state)
+        .await
+        .ok_or_else(|| KaalError::Config("cloud speech needs an OpenAI provider key".into()))?;
     let tts = kaal_voice::providers::OpenAiTts::new(
         state.http.clone(),
         "https://api.openai.com/v1",
         key,
         "gpt-4o-mini-tts",
     );
+    let rate = body.rate.unwrap_or(state.settings.read().voice.speech_rate);
     let clip = tts
-        .synthesize(&body.text, body.voice.as_deref(), body.rate.unwrap_or(1.0))
+        .synthesize(&body.text, body.voice.as_deref(), rate)
         .await?;
     Ok(Json(json!({
         "mime": clip.mime,
@@ -1322,19 +1781,16 @@ struct SpeakBody {
 }
 
 /// Speak through the Live Talk engine so barge-in and playback state are real.
+/// Without a cloud key the caller is told to use the installed system voices
+/// instead of receiving a fabricated audio clip.
 async fn live_speak(State(state): State<Arc<AppState>>, Json(body): Json<SpeakBody>) -> ApiResult {
-    let providers = state.db.list_providers().await?;
-    let provider = providers
-        .iter()
-        .find(|p| p.kind == ProviderKind::OpenAi)
-        .ok_or_else(|| {
-            KaalError::Config("speech needs an OpenAI provider (Settings → Providers)".into())
-        })?;
-    let key = provider
-        .credential_key
-        .as_deref()
-        .and_then(|key| state.vault.get(key).ok().flatten())
-        .ok_or_else(|| KaalError::Auth("OpenAI API key is missing".into()))?;
+    let Some(key) = openai_voice_key(&state).await else {
+        return Ok(Json(json!({
+            "useSystemTts": true,
+            "text": body.text,
+            "reason": "no cloud speech key; the window speaks with the installed Windows voices",
+        })));
+    };
     let tts = kaal_voice::providers::OpenAiTts::new(
         state.http.clone(),
         "https://api.openai.com/v1",
@@ -1401,12 +1857,12 @@ async fn get_settings(State(state): State<Arc<AppState>>) -> ApiResult {
 }
 
 async fn patch_settings(State(state): State<Arc<AppState>>, Json(body): Json<Value>) -> ApiResult {
-    let settings = state.settings.read().clone();
-    let merged: AppSettings = merge_settings(&settings, &body)?;
-    if merged.launch_at_startup != settings.launch_at_startup {
-        crate::startup::apply(merged.launch_at_startup)?;
+    let current = state.settings.read().clone();
+    let mut settings: AppSettings = merge_settings(&current, &body)?;
+    settings.voice.normalize();
+    if settings.launch_at_startup != current.launch_at_startup {
+        crate::startup::apply(settings.launch_at_startup)?;
     }
-    let settings = merged;
     state.db.save_settings(&settings).await?;
     *state.settings.write() = settings.clone();
     *state.policy.write() = PermissionPolicy::default_for(settings.autonomy_level);

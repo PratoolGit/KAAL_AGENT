@@ -78,6 +78,10 @@ export interface Settings {
     handsFree: boolean;
     bargeIn: boolean;
     speechRate: number;
+    volume: number;
+    autoSpeak: boolean;
+    localSttBinary: string | null;
+    localSttModel: string | null;
   };
 }
 
@@ -217,15 +221,27 @@ export interface IntegrationCatalogRow {
   settings: string[];
 }
 
+export type IntegrationStatus = 'connected' | 'disconnected' | 'expired' | 'error' | 'disabled' | 'connecting';
+
 export interface IntegrationRow {
   id: string;
   kind: string;
   name: string;
   enabled: boolean;
   connected: boolean;
+  status: IntegrationStatus;
   settings: Record<string, string>;
   lastError: string | null;
   lastCheckedAt: string | null;
+  hasCredential: boolean;
+  actions: string[];
+  createdAt: string;
+}
+
+export interface OAuthProviderRow {
+  kind: string;
+  name: string;
+  scopes: string[];
 }
 
 export interface ActivityRow {

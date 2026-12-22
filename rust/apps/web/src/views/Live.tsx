@@ -1,244 +1,499 @@
-import { useEffect, useRef, useState } from 'react';
-import { api, blobToBase64 } from '../api';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { api } from '../api';
 import type { ViewProps } from '../App';
 import { Badge, Panel } from '../components/ui';
 import { Icon } from '../icons';
+import {
+  SystemRecognizer,
+  SystemSpeaker,
+  detectCapabilities,
+  listMicrophones,
+  startRecording,
+  toWav16kBase64,
+  type Recording,
+  type VoiceCapabilities,
+} from '../voice/speech';
 
 type Phase = 'idle' | 'listening' | 'thinking' | 'speaking' | 'error';
+type Mode = 'push' | 'live';
+type Engine = 'system' | 'local' | 'openai';
 
 interface Turn {
   who: 'you' | 'kaal';
   text: string;
+  at: number;
 }
 
-interface VoiceStatus {
-  stt: boolean;
-  tts: boolean;
-  provider?: string;
-  note: string;
-  wakeWord: string | null;
-  handsFree: boolean;
+interface BackendVoiceStatus {
+  capabilities: {
+    free_stt: boolean;
+    free_tts: boolean;
+    stt_provider: string;
+    tts_provider: string;
+    note: string;
+    local: { available: boolean; detail: string; binary: string | null; model: string | null };
+    providers: { id: string; label: string; available: boolean; detail: string; free: boolean }[];
+  };
+  openaiKey: boolean;
 }
+
+interface LocalStatus {
+  local: { available: boolean; detail: string; binary: string | null; model: string | null };
+  modelsDir: string;
+}
+
+/** Levels above this RMS count as speech; calibrated for a normal headset mic. */
+const SPEECH_THRESHOLD = 0.045;
+/** Barge-in needs a louder, longer signal so KAAL's own voice cannot trigger it. */
+const BARGE_THRESHOLD = 0.11;
+const BARGE_MS = 620;
+const TTS_GRACE_MS = 650;
+const SILENCE_MS = 1150;
+const MAX_UTTERANCE_MS = 30_000;
 
 export function LiveView({ boot, notify, refresh }: ViewProps) {
+  const voice = boot.settings.voice;
+  const [mode, setMode] = useState<Mode>(voice.pushToTalk ? 'push' : 'live');
   const [phase, setPhase] = useState<Phase>('idle');
   const [turns, setTurns] = useState<Turn[]>([]);
-  const [status, setStatus] = useState<VoiceStatus | null>(null);
-  const [levels, setLevels] = useState<number[]>(Array.from({ length: 24 }, () => 3));
-  const [handsFree, setHandsFree] = useState(boot.settings.voice.handsFree);
-  const [wakeWord, setWakeWord] = useState(boot.settings.voice.wakeWord ?? '');
+  const [partial, setPartial] = useState('');
+  const [level, setLevel] = useState(0);
+  const [caps, setCaps] = useState<VoiceCapabilities | null>(null);
+  const [status, setStatus] = useState<BackendVoiceStatus | null>(null);
+  const [local, setLocal] = useState<LocalStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [mics, setMics] = useState<MediaDeviceInfo[]>([]);
+  const [engineChoice, setEngineChoice] = useState<'auto' | Engine>('auto');
+  const [activeEngine, setActiveEngine] = useState<Engine | null>(null);
 
-  const mediaRef = useRef<MediaRecorder | null>(null);
-  const chunks = useRef<Blob[]>([]);
-  const audioCtx = useRef<AudioContext | null>(null);
-  const analyser = useRef<AnalyserNode | null>(null);
-  const streamRef = useRef<MediaStream | null>(null);
-  const frame = useRef<number | null>(null);
+  const speaker = useRef(new SystemSpeaker());
+  const recognizer = useRef<SystemRecognizer | null>(null);
+  const recording = useRef<Recording | null>(null);
   const player = useRef<HTMLAudioElement | null>(null);
+  const session = useRef(0);
+  const liveLoop = useRef(false);
+  const meterTimer = useRef<number | null>(null);
+  const transcriptEnd = useRef<HTMLDivElement | null>(null);
 
-  useEffect(() => {
-    void api
-      .get<VoiceStatus>('/voice/status')
-      .then(setStatus)
-      .catch((cause: Error) => setError(cause.message));
-  }, []);
+  const voiceRate = voice.speechRate ?? 1;
+  const voiceVolume = voice.volume ?? 1;
+  const micId = voice.inputDevice ?? null;
 
-  useEffect(
-    () => () => {
-      if (frame.current) cancelAnimationFrame(frame.current);
-      streamRef.current?.getTracks().forEach((track) => track.stop());
-      void audioCtx.current?.close();
-    },
-    [],
-  );
-
-  const meter = () => {
-    if (!analyser.current) return;
-    const data = new Uint8Array(analyser.current.frequencyBinCount);
-    analyser.current.getByteFrequencyData(data);
-    const bars = 24;
-    const step = Math.max(1, Math.floor(data.length / bars));
-    const next: number[] = [];
-    for (let i = 0; i < bars; i += 1) {
-      let sum = 0;
-      for (let j = 0; j < step; j += 1) sum += data[i * step + j] ?? 0;
-      next.push(3 + (sum / step / 255) * 34);
-    }
-    setLevels(next);
-    frame.current = requestAnimationFrame(meter);
-  };
-
-  const startListening = async () => {
-    setError(null);
+  const refreshVoice = useCallback(async () => {
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true },
-      });
-      streamRef.current = stream;
-      const ctx = new AudioContext();
-      audioCtx.current = ctx;
-      const source = ctx.createMediaStreamSource(stream);
-      const node = ctx.createAnalyser();
-      node.fftSize = 512;
-      source.connect(node);
-      analyser.current = node;
-      meter();
-
-      const recorder = new MediaRecorder(stream);
-      chunks.current = [];
-      recorder.ondataavailable = (event) => {
-        if (event.data.size > 0) chunks.current.push(event.data);
-      };
-      recorder.start();
-      mediaRef.current = recorder;
-      setPhase('listening');
+      const [capabilities, backend, localStatus] = await Promise.all([
+        detectCapabilities(),
+        api.get<BackendVoiceStatus>('/voice/status?systemTts=true&systemStt=true'),
+        api.get<LocalStatus>('/voice/local').catch(() => null),
+      ]);
+      setCaps(capabilities);
+      setStatus(backend);
+      setLocal(localStatus);
     } catch (cause) {
-      setPhase('error');
-      setError(
-        `Microphone unavailable: ${(cause as Error).message}. Check Windows privacy settings for microphone access.`,
-      );
-    }
-  };
-
-  const stopListening = async () => {
-    const recorder = mediaRef.current;
-    if (!recorder) return;
-    setPhase('thinking');
-    const blob = await new Promise<Blob>((resolve) => {
-      recorder.onstop = () => resolve(new Blob(chunks.current, { type: recorder.mimeType }));
-      recorder.stop();
-    });
-    streamRef.current?.getTracks().forEach((track) => track.stop());
-    streamRef.current = null;
-    if (frame.current) cancelAnimationFrame(frame.current);
-    frame.current = null;
-    setLevels(Array.from({ length: 24 }, () => 3));
-    mediaRef.current = null;
-
-    try {
-      const audioBase64 = await blobToBase64(blob);
-      const transcript = await api.post<{ text: string }>('/voice/transcribe', {
-        audioBase64,
-        mime: blob.type || 'audio/webm',
-      });
-      const text = transcript.text.trim();
-      if (!text) {
-        setPhase('idle');
-        notify('No speech detected', 'error');
-        return;
-      }
-      setTurns((current) => [...current, { who: 'you', text }]);
-      const answer = await api.post<{ answer: string }>('/live/respond', { text });
-      setTurns((current) => [...current, { who: 'kaal', text: answer.answer }]);
-      await speak(answer.answer);
-      if (handsFree) {
-        window.setTimeout(() => void startListening(), 350);
-      } else {
-        setPhase('idle');
-      }
-    } catch (cause) {
-      setPhase('error');
       setError((cause as Error).message);
     }
+  }, []);
+
+  useEffect(() => {
+    void refreshVoice();
+    void listMicrophones()
+      .then(setMics)
+      .catch(() => setMics([]));
+    const speakerRef = speaker.current;
+    const recorderRef = recording;
+    return () => {
+      session.current += 1;
+      liveLoop.current = false;
+      stopMeter();
+      recorderRef.current?.cancel();
+      recorderRef.current = null;
+      recognizer.current?.abort();
+      speakerRef.cancel();
+      player.current?.pause();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    transcriptEnd.current?.scrollIntoView({ block: 'end', behavior: 'smooth' });
+  }, [turns.length, partial]);
+
+  const stopMeter = () => {
+    if (meterTimer.current !== null) {
+      window.clearInterval(meterTimer.current);
+      meterTimer.current = null;
+    }
   };
 
-  const speak = async (text: string) => {
+  /** Which recognizer will run, in order of preference. */
+  const resolveEngine = (): Engine => {
+    if (engineChoice !== 'auto') return engineChoice;
+    if (caps?.recognition) return 'system';
+    if (status?.capabilities.local.available) return 'local';
+    if (status?.openaiKey) return 'openai';
+    return 'local';
+  };
+
+  const pushTurn = (turn: Turn) => setTurns((current) => [...current, turn]);
+
+  /** Watch the microphone while KAAL speaks; yields audio if the user speaks. */
+  const startBargeMonitor = async (): Promise<{ stop: () => Promise<Blob | null> } | null> => {
     try {
-      setPhase('speaking');
+      const rec = await startRecording(micId);
+      const startedAt = performance.now();
+      let loudSince: number | null = null;
+      let triggered = false;
+      const timer = window.setInterval(() => {
+        const now = performance.now();
+        setLevel(rec.level());
+        if (now - startedAt < TTS_GRACE_MS) return;
+        if (rec.level() > BARGE_THRESHOLD) {
+          loudSince ??= now;
+          if (now - loudSince > BARGE_MS) triggered = true;
+        } else {
+          loudSince = null;
+        }
+      }, 80);
+      return {
+        stop: async () => {
+          window.clearInterval(timer);
+          if (!triggered) {
+            rec.cancel();
+            return null;
+          }
+          speaker.current.cancel();
+          return rec.stop();
+        },
+      };
+    } catch {
+      return null;
+    }
+  };
+
+  const handleAudio = async (blob: Blob) => {
+    const token = session.current;
+    setPhase('thinking');
+    try {
+      const audioBase64 = await toWav16kBase64(blob);
+      const transcript = await api.post<{ text: string; provider: string }>('/voice/transcribe', {
+        audioBase64,
+        mime: 'audio/wav',
+        provider: 'auto',
+      });
+      if (token !== session.current) return;
+      await handleUtterance(transcript.text);
+    } catch (cause) {
+      if (token !== session.current) return;
+      setPhase('error');
+      setError((cause as Error).message);
+      liveLoop.current = false;
+    }
+  };
+
+  const speak = async (text: string): Promise<boolean> => {
+    const useSystem = voice.ttsProvider !== 'openai-tts' && Boolean(caps?.synthesis);
+    setPhase('speaking');
+    if (useSystem) {
+      const barge = voice.bargeIn && mode === 'live' ? await startBargeMonitor() : null;
+      await speaker.current.speak(text, {
+        voiceURI: voice.ttsVoice,
+        rate: voiceRate,
+        volume: voiceVolume,
+      });
+      if (barge) {
+        const heard = await barge.stop();
+        if (heard) {
+          void handleAudio(heard);
+          return false;
+        }
+      }
+      return true;
+    }
+
+    try {
       const clip = await api.post<{ mime: string; audioBase64: string }>('/live/speak', {
         text,
-        voice: boot.settings.voice.ttsVoice ?? undefined,
+        voice: voice.ttsVoice ?? undefined,
+        rate: voiceRate,
       });
       const audio = new Audio(`data:${clip.mime};base64,${clip.audioBase64}`);
+      audio.volume = Math.max(0, Math.min(1, voiceVolume));
       player.current = audio;
       await new Promise<void>((resolve) => {
         audio.onended = () => resolve();
         audio.onerror = () => resolve();
         void audio.play().catch(() => resolve());
       });
-      setPhase('idle');
+      player.current = null;
+      return true;
     } catch (cause) {
+      setError(
+        `Cloud speech failed (${(cause as Error).message}). Switch to the system voices in Settings → Voice to talk offline.`,
+      );
       setPhase('error');
-      setError((cause as Error).message);
+      return false;
     }
   };
 
-  const interrupt = () => {
-    player.current?.pause();
+  const handleUtterance = async (raw: string) => {
+    const text = raw.trim();
+    const token = session.current;
+    setPartial('');
+    if (!text) {
+      setPhase('idle');
+      if (liveLoop.current) void beginCapture('live');
+      return;
+    }
+    pushTurn({ who: 'you', text, at: Date.now() });
+    setPhase('thinking');
+    try {
+      const answer = await api.post<{ answer: string }>('/live/respond', { text });
+      if (token !== session.current) return;
+      pushTurn({ who: 'kaal', text: answer.answer, at: Date.now() });
+      const finished = await speak(answer.answer);
+      if (token !== session.current) return;
+      setPhase('idle');
+      if (liveLoop.current && finished) void beginCapture('live');
+    } catch (cause) {
+      if (token !== session.current) return;
+      setPhase('error');
+      setError((cause as Error).message);
+      liveLoop.current = false;
+    }
+  };
+
+  const beginCapture = async (captureMode: Mode) => {
+    setError(null);
+    const engine = resolveEngine();
+    setActiveEngine(engine);
+    const token = session.current;
+
+    if (engine === 'system') {
+      setPhase('listening');
+      const recognizerSession = new SystemRecognizer();
+      recognizer.current = recognizerSession;
+      recognizerSession.start(
+        {
+          onPartial: (text) => setPartial(text),
+          onFinal: (text) => {
+            if (token !== session.current) return;
+            void handleUtterance(text);
+          },
+          onError: (message) => {
+            setError(message);
+            setPhase('error');
+            liveLoop.current = false;
+          },
+          onEnd: () => {
+            setPhase((current) => (current === 'listening' ? 'idle' : current));
+          },
+        },
+        'en-US',
+      );
+      return;
+    }
+
+    try {
+      const rec = await startRecording(micId);
+      recording.current = rec;
+      setPhase('listening');
+      const startedAt = performance.now();
+      let speechSeen = false;
+      let lastLoud = startedAt;
+      stopMeter();
+      meterTimer.current = window.setInterval(() => {
+        const value = rec.level();
+        setLevel(value);
+        const now = performance.now();
+        if (value > SPEECH_THRESHOLD) {
+          speechSeen = true;
+          lastLoud = now;
+        }
+        const silent = speechSeen && now - lastLoud > SILENCE_MS;
+        const tooLong = now - startedAt > MAX_UTTERANCE_MS;
+        if (captureMode === 'live' && speechSeen && (silent || tooLong)) {
+          void finishCapture();
+        }
+      }, 90);
+    } catch (cause) {
+      setPhase('error');
+      setError(describeMicError(cause as Error));
+      liveLoop.current = false;
+    }
+  };
+
+  const finishCapture = async () => {
+    stopMeter();
+    const rec = recording.current;
+    recording.current = null;
+    setLevel(0);
+    if (!rec) {
+      setPhase('idle');
+      return;
+    }
+    setPhase('thinking');
+    const blob = await rec.stop();
+    void handleAudio(blob);
+  };
+
+  const cancelCapture = () => {
+    stopMeter();
+    recording.current?.cancel();
+    recording.current = null;
+    recognizer.current?.abort();
+    recognizer.current = null;
+    setPartial('');
+    setLevel(0);
     setPhase('idle');
+  };
+
+  const toggleMode = (next: Mode) => {
+    setMode(next);
+    liveLoop.current = false;
+    if (phase !== 'idle') cancelCapture();
+    void saveVoice({ pushToTalk: next === 'push', handsFree: next === 'live' });
+  };
+
+  const start = () => {
+    if (phase === 'listening') {
+      if (activeEngine === 'system') recognizer.current?.stop();
+      else void finishCapture();
+      return;
+    }
+    liveLoop.current = mode === 'live';
+    void beginCapture(mode);
+  };
+
+  const interrupt = () => {
+    session.current += 1;
+    liveLoop.current = false;
+    speaker.current.cancel();
+    player.current?.pause();
+    player.current = null;
+    cancelCapture();
+    setTurns((current) => [...current, { who: 'kaal', text: '— interrupted —', at: Date.now() }]);
   };
 
   const saveVoice = async (patch: Record<string, unknown>) => {
     try {
-      await api.patch('/settings', { voice: { ...boot.settings.voice, ...patch } });
+      await api.patch('/settings', { voice: { ...voice, ...patch } });
       await refresh();
     } catch (cause) {
       notify((cause as Error).message, 'error');
     }
   };
 
+  const testVoice = async () => {
+    if (!caps?.synthesis) {
+      notify('No system speech voice is available on this machine.', 'error');
+      return;
+    }
+    await speaker.current.speak(
+      'KAAL voice check. This is the voice that will read your answers.',
+      { voiceURI: voice.ttsVoice, rate: voiceRate, volume: voiceVolume },
+    );
+  };
+
   const orbClass =
     phase === 'listening' ? 'orb listening' : phase === 'speaking' ? 'orb speaking' : 'orb';
+  const engine = activeEngine ?? resolveEngine();
+  const canListen = Boolean(
+    caps?.recognition || status?.capabilities.local.available || status?.openaiKey,
+  );
+  const notice = status?.capabilities.local.available
+    ? caps?.notes.find((note) => note.includes('recognizer')) ?? null
+    : (status?.capabilities.local.detail ?? caps?.notes[0] ?? null);
 
   return (
     <div className="live-wrap">
       <div className="stack" style={{ minHeight: 0 }}>
         <div className="orb-stage">
           <div className={orbClass} />
-          <div className="level">
-            {levels.map((height, index) => (
-              <span key={index} style={{ height }} />
-            ))}
+          <div className="level" aria-hidden="true">
+            {Array.from({ length: 28 }).map((_, index) => {
+              const wave = Math.abs(Math.sin(index * 0.55));
+              const height = phase === 'listening' ? 3 + wave * level * 190 : 3;
+              return <span key={index} style={{ height: Math.max(3, Math.min(46, height)) }} />;
+            })}
           </div>
-          <div style={{ position: 'absolute', top: 20, left: 22 }}>
-            <Badge tone={status?.stt ? 'green' : 'amber'}>
-              {status?.stt ? 'speech ready' : 'speech not configured'}
+          <div style={{ position: 'absolute', top: 16, left: 18 }}>
+            <Badge tone={!canListen ? 'amber' : engine === 'openai' ? 'violet' : 'green'}>
+              {!canListen
+                ? 'no recognizer'
+                : engine === 'system'
+                  ? 'free · webview recognizer'
+                  : engine === 'local'
+                    ? 'free · local model'
+                    : 'cloud · openai'}
             </Badge>
           </div>
-          <div style={{ position: 'absolute', top: 20, right: 22 }}>
+          <div style={{ position: 'absolute', top: 16, right: 18 }}>
             <Badge tone="cyan">{phase}</Badge>
+          </div>
+
+          <div className="segmented" role="tablist" aria-label="Voice mode">
+            <button
+              className={`segment ${mode === 'push' ? 'active' : ''}`}
+              onClick={() => toggleMode('push')}
+              role="tab"
+              aria-selected={mode === 'push'}
+            >
+              Push to talk
+            </button>
+            <button
+              className={`segment ${mode === 'live' ? 'active' : ''}`}
+              onClick={() => toggleMode('live')}
+              role="tab"
+              aria-selected={mode === 'live'}
+            >
+              Live Talk
+            </button>
+          </div>
+
+          <div className="row" style={{ justifyContent: 'center' }}>
+            <button
+              className={`mic-btn ${phase === 'listening' ? 'recording' : ''}`}
+              onClick={start}
+              disabled={!canListen || phase === 'thinking'}
+              aria-label={phase === 'listening' ? 'Stop and send' : 'Start talking'}
+            >
+              <Icon name={phase === 'listening' ? 'stop' : 'live'} size={20} />
+            </button>
+            {phase === 'speaking' && (
+              <button className="btn danger" onClick={interrupt}>
+                <Icon name="x" size={14} /> Interrupt
+              </button>
+            )}
+            {phase !== 'idle' && phase !== 'speaking' && (
+              <button className="btn ghost small" onClick={cancelCapture}>
+                Cancel
+              </button>
+            )}
+          </div>
+
+          <div className="voice-meta">
+            <span>
+              {mode === 'push'
+                ? 'Click the microphone, speak, then click stop.'
+                : 'Hands-free: KAAL listens, answers, then listens again.'}
+            </span>
+            {voice.bargeIn && mode === 'live' && <span>· barge-in on</span>}
           </div>
         </div>
 
-        <div className="row">
-          {phase === 'listening' ? (
-            <button className="btn primary" onClick={() => void stopListening()}>
-              <Icon name="stop" size={14} /> Stop &amp; send
-            </button>
-          ) : (
-            <button
-              className="btn primary"
-              disabled={!status?.stt || phase === 'thinking'}
-              onClick={() => void startListening()}
-            >
-              <Icon name="live" size={15} /> Push to talk
-            </button>
-          )}
-          {phase === 'speaking' && (
-            <button className="btn danger" onClick={interrupt}>
-              <Icon name="x" size={14} /> Interrupt
-            </button>
-          )}
-          <button
-            className="btn"
-            onClick={() => {
-              setTurns([]);
-              setError(null);
-              setPhase('idle');
-            }}
-          >
-            <Icon name="refresh" size={14} /> Clear
-          </button>
-        </div>
-
-        {!status?.stt && (
+        {!canListen && (
           <div className="banner">
             <Icon name="shield" size={16} />
             <span>
-              {status?.note ??
-                'Add an OpenAI provider to enable Whisper transcription and speech synthesis.'}
+              {status?.capabilities.note ??
+                'No recognizer is available. Install whisper.cpp with a model, or add an OpenAI key.'}
             </span>
+          </div>
+        )}
+        {canListen && notice && (
+          <div className="banner info">
+            <Icon name="info" size={16} />
+            <span>{notice}</span>
           </div>
         )}
         {error && (
@@ -250,80 +505,218 @@ export function LiveView({ boot, notify, refresh }: ViewProps) {
       </div>
 
       <div className="stack" style={{ minHeight: 0 }}>
-        <Panel title="Conversation" subtitle="Spoken turns, transcribed on this machine's behalf" tight>
-          <div className="transcript">
-            {turns.length === 0 ? (
-              <div className="hint">
-                Press push to talk and speak. KAAL transcribes with your provider, answers, and
-                speaks the reply. Enable hands-free to keep the loop running.
+        <Panel
+          title="Conversation"
+          subtitle="Spoken turns, kept for this session"
+          tight
+          actions={
+            turns.length > 0 ? (
+              <button
+                className="btn ghost small"
+                onClick={() => {
+                  setTurns([]);
+                  setError(null);
+                }}
+              >
+                Clear
+              </button>
+            ) : undefined
+          }
+        >
+          <div className="transcript" style={{ maxHeight: 330 }}>
+            {turns.length === 0 && !partial ? (
+              <div className="empty">
+                <Icon name="live" size={20} />
+                <strong>Nothing spoken yet</strong>
+                <p>
+                  Press the microphone and say something like “what is on my calendar today”.
+                  Replies are read aloud with the voices installed on this PC.
+                </p>
               </div>
             ) : (
               turns.map((turn, index) => (
-                <div key={index} className={`turn ${turn.who === 'you' ? 'user' : ''}`}>
+                <div
+                  key={`${turn.at}-${index}`}
+                  className={`turn ${turn.who === 'you' ? 'user' : ''}`}
+                >
                   <div className="who">{turn.who === 'you' ? 'You' : 'KAAL'}</div>
                   {turn.text}
                 </div>
               ))
             )}
+            {partial && (
+              <div className="turn user" style={{ opacity: 0.75 }}>
+                <div className="who">You · listening</div>
+                {partial}
+              </div>
+            )}
+            <div ref={transcriptEnd} />
           </div>
         </Panel>
 
-        <Panel title="Voice settings" tight>
+        <Panel title="Voice" subtitle="Applies to Live Talk and spoken chat replies" tight>
           <div className="stack" style={{ gap: 12 }}>
-            <div className="row">
-              <span className="small muted">Hands-free</span>
-              <button
-                className={`switch ${handsFree ? 'on' : ''}`}
-                aria-pressed={handsFree}
-                aria-label="Hands-free mode"
-                onClick={() => {
-                  setHandsFree(!handsFree);
-                  void saveVoice({ handsFree: !handsFree });
-                }}
-              />
-              <span className="hint">Reopens the microphone after each answer.</span>
-            </div>
-            <div className="row">
-              <span className="small muted">Barge-in</span>
-              <button
-                className={`switch ${boot.settings.voice.bargeIn ? 'on' : ''}`}
-                aria-pressed={boot.settings.voice.bargeIn}
-                aria-label="Barge-in"
-                onClick={() => void saveVoice({ bargeIn: !boot.settings.voice.bargeIn })}
-              />
-              <span className="hint">Lets you interrupt KAAL while it speaks.</span>
-            </div>
             <label className="field">
-              <span>Wake word</span>
+              <span>Voice</span>
               <div className="row">
-                <input
-                  className="input"
-                  value={wakeWord}
-                  placeholder="e.g. kaal"
-                  onChange={(event) => setWakeWord(event.target.value)}
-                />
+                <select
+                  className="select"
+                  value={voice.ttsVoice ?? ''}
+                  onChange={(event) => void saveVoice({ ttsVoice: event.target.value || null })}
+                  disabled={!caps?.synthesis}
+                >
+                  <option value="">
+                    {caps?.synthesis ? 'System default' : 'No system voices detected'}
+                  </option>
+                  {(caps?.voices ?? []).map((option) => (
+                    <option key={option.voiceURI} value={option.voiceURI}>
+                      {option.name}
+                      {option.localService ? ' · offline' : ' · online'}
+                    </option>
+                  ))}
+                </select>
                 <button
                   className="btn small"
-                  onClick={() => void saveVoice({ wakeWord: wakeWord.trim() || null })}
+                  disabled={!caps?.synthesis}
+                  onClick={() => void testVoice()}
                 >
-                  Save
+                  Test
                 </button>
               </div>
-              <span className="hint">
-                Wake-word listening uses the browser speech recognizer. Push-to-talk always works.
-              </span>
             </label>
+
+            <div className="row" style={{ gap: 14 }}>
+              <label className="field grow">
+                <span>Speed · {voiceRate.toFixed(2)}×</span>
+                <input
+                  className="slider"
+                  type="range"
+                  min={0.5}
+                  max={2}
+                  step={0.05}
+                  value={voiceRate}
+                  onChange={(event) => void saveVoice({ speechRate: Number(event.target.value) })}
+                />
+              </label>
+              <label className="field grow">
+                <span>Volume · {Math.round(voiceVolume * 100)}%</span>
+                <input
+                  className="slider"
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={voiceVolume}
+                  onChange={(event) => void saveVoice({ volume: Number(event.target.value) })}
+                />
+              </label>
+            </div>
+
+            <div className="row">
+              <span className="small muted">Speak replies in Chat</span>
+              <button
+                className={`switch ${voice.autoSpeak ? 'on' : ''}`}
+                aria-pressed={voice.autoSpeak}
+                aria-label="Speak chat replies"
+                onClick={() => void saveVoice({ autoSpeak: !voice.autoSpeak })}
+              />
+              <span className="small muted">Barge-in</span>
+              <button
+                className={`switch ${voice.bargeIn ? 'on' : ''}`}
+                aria-pressed={voice.bargeIn}
+                aria-label="Barge in"
+                onClick={() => void saveVoice({ bargeIn: !voice.bargeIn })}
+              />
+            </div>
+
+            <div className="row">
+              <label className="field grow">
+                <span>Recognizer</span>
+                <select
+                  className="select"
+                  value={engineChoice}
+                  onChange={(event) => setEngineChoice(event.target.value as 'auto' | Engine)}
+                >
+                  <option value="auto">Automatic ({describeEngine(resolveEngine())})</option>
+                  <option value="system" disabled={!caps?.recognition}>
+                    Webview recognizer{caps?.recognition ? '' : ' · unavailable'}
+                  </option>
+                  <option value="local" disabled={!status?.capabilities.local.available}>
+                    Local Whisper{status?.capabilities.local.available ? '' : ' · not installed'}
+                  </option>
+                  <option value="openai" disabled={!status?.openaiKey}>
+                    OpenAI Whisper{status?.openaiKey ? '' : ' · no key'}
+                  </option>
+                </select>
+              </label>
+              <label className="field grow">
+                <span>Microphone</span>
+                <select
+                  className="select"
+                  value={micId ?? ''}
+                  onChange={(event) => void saveVoice({ inputDevice: event.target.value || null })}
+                >
+                  <option value="">System default</option>
+                  {mics.map((device, index) => (
+                    <option key={device.deviceId || index} value={device.deviceId}>
+                      {device.label || `Input ${index + 1}`}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+
             <dl className="kv">
-              <dt>Provider</dt>
-              <dd>{status?.provider ?? 'not configured'}</dd>
-              <dt>Transcription</dt>
-              <dd>{status?.stt ? 'Whisper (cloud)' : 'unavailable'}</dd>
               <dt>Synthesis</dt>
-              <dd>{status?.tts ? 'OpenAI TTS' : 'unavailable'}</dd>
+              <dd>
+                {caps?.synthesis
+                  ? `${caps.voices.length} system voice${caps.voices.length === 1 ? '' : 's'}`
+                  : 'unavailable'}
+              </dd>
+              <dt>Recognition</dt>
+              <dd>
+                {engine === 'system'
+                  ? 'webview speech service'
+                  : engine === 'local'
+                    ? local?.local.available
+                      ? 'whisper.cpp on this PC'
+                      : 'whisper.cpp not installed'
+                    : 'OpenAI Whisper'}
+              </dd>
+              <dt>Key required</dt>
+              <dd>{status?.openaiKey ? 'OpenAI key present (optional)' : 'none'}</dd>
             </dl>
+            <button className="btn small" onClick={() => void refreshVoice()}>
+              <Icon name="refresh" size={13} /> Re-detect
+            </button>
           </div>
         </Panel>
       </div>
     </div>
   );
+}
+
+function describeEngine(engine: Engine): string {
+  switch (engine) {
+    case 'system':
+      return 'webview recognizer';
+    case 'local':
+      return 'local Whisper';
+    default:
+      return 'OpenAI Whisper';
+  }
+}
+
+function describeMicError(error: Error): string {
+  const name = error.name;
+  if (name === 'NotAllowedError' || name === 'SecurityError') {
+    return 'Microphone access was blocked. Allow it in Windows Settings → Privacy → Microphone, then try again.';
+  }
+  if (name === 'NotFoundError') {
+    return 'No microphone was found. Connect one or pick another input device.';
+  }
+  if (name === 'NotReadableError') {
+    return 'The microphone is in use by another application.';
+  }
+  return `Microphone unavailable: ${error.message}`;
 }

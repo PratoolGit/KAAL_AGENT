@@ -8,28 +8,72 @@ use kaal_core::{HttpRequest, HttpTransport, KaalError, Result};
 use kaal_security::SecretString;
 use serde_json::{Value, json};
 
+use crate::oauth::{OAuthCredential, TokenCache};
 use crate::{ActionSpec, ApiClient, Connector, IntegrationKind};
+
+const MICROSOFT_TOKEN_URL: &str = "https://login.microsoftonline.com/common/oauth2/v2.0/token";
+const DROPBOX_TOKEN_URL: &str = "https://api.dropboxapi.com/oauth2/token";
+
+/// A credential that may be a long-lived access token (manually pasted) or an
+/// OAuth refresh token bundle written by the sign-in flow.
+enum TokenSource {
+    Static(SecretString),
+    Refresh(TokenCache),
+}
+
+impl TokenSource {
+    async fn access_token(&self) -> Result<String> {
+        match self {
+            TokenSource::Static(token) => Ok(token.expose().to_string()),
+            TokenSource::Refresh(cache) => cache.access_token().await,
+        }
+    }
+}
+
+fn is_oauth_bundle(raw: &str) -> bool {
+    serde_json::from_str::<OAuthCredential>(raw)
+        .map(|credential| !credential.refresh_token.trim().is_empty())
+        .unwrap_or(false)
+}
+
+async fn auth_headers(tokens: &TokenSource) -> Result<Vec<(String, String)>> {
+    Ok(vec![(
+        "authorization".into(),
+        format!("Bearer {}", tokens.access_token().await?),
+    )])
+}
 
 pub struct OneDriveConnector {
     api: ApiClient,
     name: String,
-    token: SecretString,
+    tokens: TokenSource,
 }
 
 impl OneDriveConnector {
     pub fn new(http: Arc<dyn HttpTransport>, name: String, token: SecretString) -> Self {
+        let tokens = if is_oauth_bundle(token.expose()) {
+            let credential = crate::oauth::parse_credential(&token, "", "");
+            TokenSource::Refresh(TokenCache::new(
+                http.clone(),
+                MICROSOFT_TOKEN_URL,
+                credential,
+                vec![(
+                    "scope".into(),
+                    "https://graph.microsoft.com/.default offline_access".into(),
+                )],
+            ))
+        } else {
+            TokenSource::Static(token)
+        };
         Self {
             api: ApiClient::new(http, "https://graph.microsoft.com/v1.0"),
             name,
-            token,
+            tokens,
         }
     }
 
-    fn headers(&self) -> Vec<(String, String)> {
-        vec![(
-            "authorization".into(),
-            format!("Bearer {}", self.token.expose()),
-        )]
+    async fn headers(&self) -> Result<Vec<(String, String)>> {
+        auth_headers(&self.tokens).await
     }
 }
 
@@ -83,7 +127,10 @@ impl Connector for OneDriveConnector {
     async fn test(&self) -> Result<String> {
         let value = self
             .api
-            .get("/me/drive?$select=id,driveType,owner", &self.headers())
+            .get(
+                "/me/drive?$select=id,driveType,owner",
+                &self.headers().await?,
+            )
             .await?;
         Ok(format!(
             "connected to {} drive",
@@ -110,7 +157,7 @@ impl Connector for OneDriveConnector {
                         "/me/drive/root:/{path}:/children?$select=id,name,size,lastModifiedDateTime"
                     )
                 };
-                self.api.get(&endpoint, &self.headers()).await
+                self.api.get(&endpoint, &self.headers().await?).await
             }
             "upload_text" => {
                 let text = args
@@ -126,7 +173,7 @@ impl Connector for OneDriveConnector {
                 );
                 request.method = "PUT".into();
                 request.body = Some(Bytes::from(text.to_string()));
-                for (name, value) in self.headers() {
+                for (name, value) in self.headers().await? {
                     request = request.header(name, value);
                 }
                 self.api.send(request).await
@@ -141,7 +188,10 @@ impl Connector for OneDriveConnector {
                         HttpRequest::get(format!(
                             "https://graph.microsoft.com/v1.0/me/drive/root:/{path}:/content"
                         ))
-                        .header("authorization", format!("Bearer {}", self.token.expose())),
+                        .header(
+                            "authorization",
+                            format!("Bearer {}", self.tokens.access_token().await?),
+                        ),
                     )
                     .await;
                 match response {
@@ -160,27 +210,34 @@ pub struct DropboxConnector {
     api: ApiClient,
     content: ApiClient,
     name: String,
-    token: SecretString,
+    tokens: TokenSource,
 }
 
 impl DropboxConnector {
     pub fn new(http: Arc<dyn HttpTransport>, name: String, token: SecretString) -> Self {
+        let tokens = if is_oauth_bundle(token.expose()) {
+            let credential = crate::oauth::parse_credential(&token, "", "");
+            TokenSource::Refresh(TokenCache::new(
+                http.clone(),
+                DROPBOX_TOKEN_URL,
+                credential,
+                Vec::new(),
+            ))
+        } else {
+            TokenSource::Static(token)
+        };
         Self {
             api: ApiClient::new(http.clone(), "https://api.dropboxapi.com/2"),
             content: ApiClient::new(http, "https://content.dropboxapi.com/2"),
             name,
-            token,
+            tokens,
         }
     }
 
-    fn headers(&self) -> Vec<(String, String)> {
-        vec![
-            (
-                "authorization".into(),
-                format!("Bearer {}", self.token.expose()),
-            ),
-            ("content-type".into(), "application/json".into()),
-        ]
+    async fn headers(&self) -> Result<Vec<(String, String)>> {
+        let mut headers = auth_headers(&self.tokens).await?;
+        headers.push(("content-type".into(), "application/json".into()));
+        Ok(headers)
     }
 }
 
@@ -228,7 +285,7 @@ impl Connector for DropboxConnector {
                 "POST",
                 "/users/get_current_account",
                 Value::Null,
-                &self.headers(),
+                &self.headers().await?,
             )
             .await?;
         Ok(format!(
@@ -249,7 +306,7 @@ impl Connector for DropboxConnector {
                         "POST",
                         "/files/list_folder",
                         json!({"path": path, "limit": 100}),
-                        &self.headers(),
+                        &self.headers().await?,
                     )
                     .await
             }
@@ -269,7 +326,10 @@ impl Connector for DropboxConnector {
                 );
                 request.body = Some(Bytes::from(text.to_string()));
                 request = request
-                    .header("authorization", format!("Bearer {}", self.token.expose()))
+                    .header(
+                        "authorization",
+                        format!("Bearer {}", self.tokens.access_token().await?),
+                    )
                     .header("content-type", "application/octet-stream")
                     .header("dropbox-api-arg", argument.to_string());
                 self.content.send(request).await
@@ -318,5 +378,70 @@ mod tests {
         assert_eq!(listing["entries"][0]["name"], "a.md");
         let body = transport.last_body().unwrap();
         assert_eq!(body["path"], "/notes");
+    }
+
+    fn oauth_bundle() -> SecretString {
+        SecretString::new(
+            json!({
+                "client_id": "cid",
+                "client_secret": "csecret",
+                "refresh_token": "rt"
+            })
+            .to_string(),
+        )
+    }
+
+    #[tokio::test]
+    async fn onedrive_refreshes_an_oauth_bundle_first() {
+        let transport = MockTransport::new(vec![
+            MockResponse::json(json!({"access_token": "at", "expires_in": 3600})),
+            MockResponse::json(json!({"driveType": "personal"})),
+        ]);
+        let connector =
+            OneDriveConnector::new(transport.clone(), "OneDrive".into(), oauth_bundle());
+        let detail = connector.test().await.unwrap();
+        assert!(detail.contains("personal"));
+        let requests = transport.requests();
+        assert!(requests[0].url.contains("login.microsoftonline.com"));
+        assert_eq!(
+            requests[1].headers.get("authorization").unwrap(),
+            "Bearer at"
+        );
+    }
+
+    #[tokio::test]
+    async fn dropbox_refreshes_an_oauth_bundle_first() {
+        let transport = MockTransport::new(vec![
+            MockResponse::json(json!({"access_token": "dbx", "expires_in": 14400})),
+            MockResponse::json(json!({"name": {"display_name": "Pratool"}})),
+        ]);
+        let connector = DropboxConnector::new(transport.clone(), "Dropbox".into(), oauth_bundle());
+        let detail = connector.test().await.unwrap();
+        assert!(detail.contains("Pratool"));
+        let requests = transport.requests();
+        assert!(requests[0].url.contains("api.dropboxapi.com/oauth2/token"));
+        assert_eq!(
+            requests[1].headers.get("authorization").unwrap(),
+            "Bearer dbx"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_plain_access_token_is_used_directly() {
+        let transport = MockTransport::new(vec![MockResponse::json(json!({"value": []}))]);
+        let connector = OneDriveConnector::new(
+            transport.clone(),
+            "OneDrive".into(),
+            SecretString::new("plain"),
+        );
+        connector.execute("list_files", json!({})).await.unwrap();
+        assert_eq!(transport.requests().len(), 1);
+        assert_eq!(
+            transport.requests()[0]
+                .headers
+                .get("authorization")
+                .unwrap(),
+            "Bearer plain"
+        );
     }
 }

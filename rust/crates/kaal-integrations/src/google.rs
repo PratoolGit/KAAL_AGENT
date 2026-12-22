@@ -2,98 +2,60 @@
 //! refresh token. Access tokens are cached until shortly before expiry.
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use bytes::Bytes;
-use kaal_core::{HttpRequest, HttpTransport, KaalError, Result};
+use kaal_core::{HttpTransport, KaalError, Result};
 use kaal_security::SecretString;
-use parking_lot::Mutex;
 use serde_json::{Value, json};
 
+use crate::oauth::TokenCache;
 use crate::{ActionSpec, ApiClient, Connector, IntegrationConfig, IntegrationKind};
 
 const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 const API_BASE: &str = "https://www.googleapis.com";
 
 pub struct GoogleConnector {
-    http: Arc<dyn HttpTransport>,
     api: ApiClient,
     name: String,
     kind: IntegrationKind,
-    client_id: String,
-    client_secret: String,
-    refresh_token: SecretString,
     calendar_id: String,
-    cached: Mutex<Option<(String, Instant)>>,
+    spreadsheet_id: Option<String>,
+    tokens: TokenCache,
 }
 
 impl GoogleConnector {
     pub fn new(
         http: Arc<dyn HttpTransport>,
         config: &IntegrationConfig,
-        refresh_token: SecretString,
+        credential: SecretString,
     ) -> Result<Self> {
+        let parsed = crate::oauth::parse_credential(
+            &credential,
+            config.setting("client_id").unwrap_or_default(),
+            config.setting("client_secret").unwrap_or_default(),
+        );
+        if parsed.client_id.trim().is_empty() || parsed.client_secret.trim().is_empty() {
+            return Err(KaalError::Config(format!(
+                "{} needs OAuth client credentials. Connect it with the Google sign-in flow, or \
+                 add `client_id` and `client_secret` to its settings.",
+                config.name
+            )));
+        }
         Ok(Self {
             api: ApiClient::new(http.clone(), API_BASE),
-            http,
             name: config.name.clone(),
             kind: config.kind,
-            client_id: config.require_setting("client_id")?,
-            client_secret: config.require_setting("client_secret")?,
-            refresh_token,
             calendar_id: config
                 .setting("calendar_id")
                 .unwrap_or("primary")
                 .to_string(),
-            cached: Mutex::new(None),
+            spreadsheet_id: config.setting("spreadsheet_id").map(str::to_string),
+            tokens: TokenCache::new(http, TOKEN_URL, parsed, Vec::new()),
         })
     }
 
     pub async fn access_token(&self) -> Result<String> {
-        if let Some((token, expires)) = self.cached.lock().as_ref() {
-            if Instant::now() < *expires {
-                return Ok(token.clone());
-            }
-        }
-        let body = format!(
-            "grant_type=refresh_token&client_id={}&client_secret={}&refresh_token={}",
-            urlencode(&self.client_id),
-            urlencode(&self.client_secret),
-            urlencode(self.refresh_token.expose())
-        );
-        let request = HttpRequest {
-            method: "POST".into(),
-            url: TOKEN_URL.into(),
-            headers: [(
-                "content-type".to_string(),
-                "application/x-www-form-urlencoded".to_string(),
-            )]
-            .into_iter()
-            .collect(),
-            body: Some(Bytes::from(body)),
-            timeout: Duration::from_secs(30),
-        };
-        let response = self.http.execute(request).await?;
-        if !response.is_success() {
-            return Err(KaalError::Auth(format!(
-                "Google token refresh failed ({}). Re-authorise the integration.",
-                response.status
-            )));
-        }
-        let value = response.json()?;
-        let token = value
-            .get("access_token")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| KaalError::Auth("Google returned no access token".into()))?
-            .to_string();
-        let expires_in = value
-            .get("expires_in")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(3600);
-        let expires = Instant::now() + Duration::from_secs(expires_in.saturating_sub(60));
-        *self.cached.lock() = Some((token.clone(), expires));
-        Ok(token)
+        self.tokens.access_token().await
     }
 
     async fn auth_get(&self, path: &str) -> Result<Value> {
@@ -114,19 +76,75 @@ impl GoogleConnector {
             )
             .await
     }
-}
 
-fn urlencode(value: &str) -> String {
-    let mut out = String::new();
-    for byte in value.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(byte as char)
+    /// Verify with the endpoint this connector actually uses.
+    async fn verify(&self) -> Result<String> {
+        match self.kind {
+            IntegrationKind::Gmail => {
+                let profile = self.auth_get("/gmail/v1/users/me/profile").await?;
+                Ok(format!(
+                    "Gmail reachable{}",
+                    profile
+                        .get("emailAddress")
+                        .and_then(|value| value.as_str())
+                        .map(|email| format!(" as {email}"))
+                        .unwrap_or_default()
+                ))
             }
-            _ => out.push_str(&format!("%{byte:02X}")),
+            IntegrationKind::GoogleCalendar => {
+                let list = self
+                    .auth_get("/calendar/v3/users/me/calendarList?maxResults=1")
+                    .await?;
+                let count = list
+                    .get("items")
+                    .and_then(|value| value.as_array())
+                    .map(|items| items.len())
+                    .unwrap_or(0);
+                Ok(format!("Calendar reachable ({count} calendar(s) visible)"))
+            }
+            IntegrationKind::GoogleDrive => {
+                let about = self
+                    .auth_get(
+                        "/drive/v3/about?fields=user(emailAddress,displayName),storageQuota(limit)",
+                    )
+                    .await?;
+                Ok(format!(
+                    "Drive reachable{}",
+                    about
+                        .get("user")
+                        .and_then(|user| user.get("emailAddress"))
+                        .and_then(|value| value.as_str())
+                        .map(|email| format!(" as {email}"))
+                        .unwrap_or_default()
+                ))
+            }
+            IntegrationKind::GoogleSheets => {
+                let id = self.spreadsheet_id.clone().ok_or_else(|| {
+                    KaalError::Config(
+                        "Add the spreadsheet id to this integration's settings, then test again."
+                            .into(),
+                    )
+                })?;
+                let spreadsheet = self
+                    .auth_get(&format!(
+                        "/sheets/v4/spreadsheets/{id}?fields=properties.title"
+                    ))
+                    .await?;
+                Ok(format!(
+                    "Spreadsheet reachable: {}",
+                    spreadsheet
+                        .get("properties")
+                        .and_then(|props| props.get("title"))
+                        .and_then(|value| value.as_str())
+                        .unwrap_or("untitled")
+                ))
+            }
+            _ => Err(KaalError::Config(format!(
+                "{} is not a Google Workspace connector",
+                self.name
+            ))),
         }
     }
-    out
 }
 
 #[async_trait]
@@ -253,18 +271,7 @@ impl Connector for GoogleConnector {
     }
 
     async fn test(&self) -> Result<String> {
-        let _ = self.access_token().await?;
-        let user = self
-            .auth_get("/oauth2/v3/userinfo")
-            .await
-            .unwrap_or_else(|_| json!({}));
-        Ok(format!(
-            "authorised{}",
-            user.get("email")
-                .and_then(|v| v.as_str())
-                .map(|email| format!(" as {email}"))
-                .unwrap_or_default()
-        ))
+        self.verify().await
     }
 
     async fn execute(&self, action: &str, args: Value) -> Result<Value> {
@@ -497,8 +504,114 @@ mod tests {
         assert!(body["raw"].as_str().unwrap().len() > 10);
     }
 
-    #[test]
-    fn url_encoding_escapes_reserved_characters() {
-        assert_eq!(urlencode("a b&c"), "a%20b%26c");
+    #[tokio::test]
+    async fn gmail_verification_uses_the_gmail_endpoint() {
+        let transport = MockTransport::new(vec![
+            MockResponse::json(json!({"access_token": "t", "expires_in": 3600})),
+            MockResponse::json(json!({"emailAddress": "me@example.com"})),
+        ]);
+        let connector = GoogleConnector::new(
+            transport.clone(),
+            &config(IntegrationKind::Gmail),
+            SecretString::new("refresh"),
+        )
+        .unwrap();
+        let detail = connector.test().await.unwrap();
+        assert!(detail.contains("me@example.com"));
+        let requests = transport.requests();
+        assert!(
+            requests[1].url.contains("/gmail/v1/users/me/profile"),
+            "{}",
+            requests[1].url
+        );
+    }
+
+    #[tokio::test]
+    async fn drive_verification_uses_the_about_endpoint() {
+        let transport = MockTransport::new(vec![
+            MockResponse::json(json!({"access_token": "t", "expires_in": 3600})),
+            MockResponse::json(json!({"user": {"emailAddress": "me@example.com"}})),
+        ]);
+        let connector = GoogleConnector::new(
+            transport.clone(),
+            &config(IntegrationKind::GoogleDrive),
+            SecretString::new("refresh"),
+        )
+        .unwrap();
+        connector.test().await.unwrap();
+        assert!(
+            transport.requests()[1].url.contains("/drive/v3/about"),
+            "{}",
+            transport.requests()[1].url
+        );
+    }
+
+    #[tokio::test]
+    async fn calendar_verification_lists_calendars() {
+        let transport = MockTransport::new(vec![
+            MockResponse::json(json!({"access_token": "t", "expires_in": 3600})),
+            MockResponse::json(json!({"items": [{"id": "primary"}]})),
+        ]);
+        let connector = GoogleConnector::new(
+            transport.clone(),
+            &config(IntegrationKind::GoogleCalendar),
+            SecretString::new("refresh"),
+        )
+        .unwrap();
+        let detail = connector.test().await.unwrap();
+        assert!(detail.contains("Calendar reachable"));
+        assert!(transport.requests()[1].url.contains("/calendarList"));
+    }
+
+    #[tokio::test]
+    async fn sheets_verification_explains_a_missing_spreadsheet_id() {
+        let connector = GoogleConnector::new(
+            MockTransport::new(vec![]),
+            &config(IntegrationKind::GoogleSheets),
+            SecretString::new("refresh"),
+        )
+        .unwrap();
+        let error = connector.test().await.unwrap_err();
+        assert!(error.to_string().contains("spreadsheet id"));
+    }
+
+    #[tokio::test]
+    async fn a_connector_without_client_credentials_says_so() {
+        let mut config = IntegrationConfig::new(IntegrationKind::Gmail, "Gmail");
+        config.settings.clear();
+        let error = GoogleConnector::new(
+            MockTransport::new(vec![]),
+            &config,
+            SecretString::new("bare-refresh-token"),
+        )
+        .err()
+        .expect("must fail without client credentials");
+        assert!(error.to_string().contains("client credentials"));
+    }
+
+    #[tokio::test]
+    async fn a_json_credential_carries_its_own_client_registration() {
+        let transport = MockTransport::new(vec![MockResponse::json(
+            json!({"access_token": "t", "expires_in": 3600}),
+        )]);
+        let credential = json!({
+            "client_id": "vault-id",
+            "client_secret": "vault-secret",
+            "refresh_token": "vault-rt"
+        })
+        .to_string();
+        let connector = GoogleConnector::new(
+            transport.clone(),
+            &config(IntegrationKind::Gmail),
+            SecretString::new(credential),
+        )
+        .unwrap();
+        connector.access_token().await.unwrap();
+        let body = transport
+            .last_request()
+            .and_then(|request| request.body_string())
+            .unwrap();
+        assert!(body.contains("client_id=vault-id"));
+        assert!(body.contains("client_secret=vault-secret"));
     }
 }

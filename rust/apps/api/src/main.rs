@@ -21,7 +21,13 @@ async fn main() -> anyhow::Result<()> {
         .unwrap_or(12_345);
     let state = AppState::bootstrap(data_dir.clone(), token.clone()).await?;
     let app = router(Arc::clone(&state));
-    let address = SocketAddr::from(([127, 0, 0, 1], port));
+    // Loopback by default. `KAAL_BIND` exists only for development containers
+    // and preview proxies; the session token is still required on every route.
+    let host: std::net::IpAddr = std::env::var("KAAL_BIND")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
+    let address = SocketAddr::from((host, port));
     let listener = TcpListener::bind(address).await?;
     // The desktop shell reads this line to discover the port and token.
     println!(

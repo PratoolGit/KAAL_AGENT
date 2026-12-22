@@ -4,6 +4,13 @@ import type { ProviderKindRow } from '../types';
 import type { ViewProps } from '../App';
 import { Badge, Empty, Field, Modal, Panel, Toggle } from '../components/ui';
 import { Icon } from '../icons';
+import {
+  SystemSpeaker,
+  detectCapabilities,
+  listMicrophones,
+  startRecording,
+  type VoiceCapabilities,
+} from '../voice/speech';
 
 export function SettingsView({ boot, refresh, notify }: ViewProps) {
   const [kinds, setKinds] = useState<ProviderKindRow[]>([]);
@@ -12,6 +19,51 @@ export function SettingsView({ boot, refresh, notify }: ViewProps) {
   const [busy, setBusy] = useState(false);
   const [checking, setChecking] = useState(false);
   const [update, setUpdate] = useState<{ version: string; notes?: string } | null>(null);
+  const [caps, setCaps] = useState<VoiceCapabilities | null>(null);
+  const [mics, setMics] = useState<MediaDeviceInfo[]>([]);
+  const [micTest, setMicTest] = useState<'idle' | 'recording' | 'ok'>('idle');
+  const [micLevel, setMicLevel] = useState(0);
+  const [localModels, setLocalModels] = useState<{ available: boolean; detail: string; modelsDir: string } | null>(null);
+  const speaker = new SystemSpeaker();
+
+  useEffect(() => {
+    void detectCapabilities().then(setCaps);
+    void api
+      .get<{ local: { available: boolean; detail: string }; modelsDir: string }>('/voice/local')
+      .then((data) => setLocalModels({ ...data.local, modelsDir: data.modelsDir }))
+      .catch(() => setLocalModels(null));
+  }, []);
+
+  const requestMic = async () => {
+    try {
+      const recorder = await startRecording(boot.settings.voice.inputDevice);
+      setMicTest('recording');
+      const timer = window.setInterval(() => setMicLevel(recorder.level()), 90);
+      window.setTimeout(async () => {
+        window.clearInterval(timer);
+        await recorder.stop();
+        setMicLevel(0);
+        setMicTest('ok');
+        setMics(await listMicrophones().catch(() => []));
+        notify('Microphone captured audio successfully');
+      }, 2200);
+    } catch (error) {
+      setMicTest('idle');
+      notify(`Microphone test failed: ${(error as Error).message}`, 'error');
+    }
+  };
+
+  const testVoice = async () => {
+    if (!caps?.synthesis) {
+      notify('No system voice is installed on this machine', 'error');
+      return;
+    }
+    await speaker.speak('KAAL voice check. Your settings sound like this.', {
+      voiceURI: boot.settings.voice.ttsVoice,
+      rate: boot.settings.voice.speechRate,
+      volume: boot.settings.voice.volume,
+    });
+  };
 
   useEffect(() => {
     void api
@@ -245,51 +297,131 @@ export function SettingsView({ boot, refresh, notify }: ViewProps) {
           </div>
         </Panel>
 
-        <Panel title="Voice" subtitle="Speech recognition and synthesis">
+        <Panel
+          title="Voice"
+          subtitle="Free system voices first, cloud providers optional"
+          actions={
+            <button className="btn small" onClick={() => void testVoice()}>
+              <Icon name="play" size={12} /> Test voice
+            </button>
+          }
+        >
           <div className="stack">
-            <Field label="Speech-to-text provider">
+            <div className="row" style={{ gap: 8 }}>
+              <Badge tone={caps?.synthesis ? 'green' : 'amber'}>
+                {caps?.synthesis ? `${caps.voices.length} system voices` : 'no system voices'}
+              </Badge>
+              <Badge tone={caps?.recognition ? 'green' : 'default'}>
+                {caps?.recognition ? 'webview recognizer' : 'no webview recognizer'}
+              </Badge>
+              <Badge tone={localModels?.available ? 'green' : 'default'}>
+                {localModels?.available ? 'local whisper ready' : 'local whisper not found'}
+              </Badge>
+            </div>
+
+            <Field label="Speech recognition">
               <select
                 className="select"
                 value={boot.settings.voice.sttProvider}
                 onChange={(event) =>
-                  void saveSettings({ voice: { ...boot.settings.voice, sttProvider: event.target.value } })
+                  void saveSettings({
+                    voice: { ...boot.settings.voice, sttProvider: event.target.value },
+                  })
                 }
               >
-                <option value="openai">OpenAI Whisper</option>
-                <option value="none">Disabled</option>
+                <option value="browser">Webview recognizer (free, Chrome/Edge only)</option>
+                <option value="local-whisper">Local Whisper (free, offline)</option>
+                <option value="openai-whisper">OpenAI Whisper (needs a key)</option>
               </select>
             </Field>
-            <Field label="Text-to-speech provider">
+
+            <Field label="Speech synthesis">
               <select
                 className="select"
                 value={boot.settings.voice.ttsProvider}
                 onChange={(event) =>
-                  void saveSettings({ voice: { ...boot.settings.voice, ttsProvider: event.target.value } })
+                  void saveSettings({
+                    voice: { ...boot.settings.voice, ttsProvider: event.target.value },
+                  })
                 }
               >
-                <option value="openai">OpenAI TTS</option>
-                <option value="none">Disabled</option>
+                <option value="browser">Windows voices (free, offline)</option>
+                <option value="openai-tts">OpenAI TTS (needs a key)</option>
               </select>
             </Field>
+
             <Field label="Voice">
-              <input
-                className="input"
-                placeholder="alloy"
+              <select
+                className="select"
                 value={boot.settings.voice.ttsVoice ?? ''}
                 onChange={(event) =>
                   void saveSettings({
                     voice: { ...boot.settings.voice, ttsVoice: event.target.value || null },
                   })
                 }
-              />
+                disabled={!caps?.synthesis}
+              >
+                <option value="">System default</option>
+                {(caps?.voices ?? []).map((voice) => (
+                  <option key={voice.voiceURI} value={voice.voiceURI}>
+                    {voice.name} · {voice.localService ? 'offline' : 'online'} · {voice.lang}
+                  </option>
+                ))}
+              </select>
             </Field>
-            <div className="row">
+
+            <div className="row" style={{ gap: 14 }}>
+              <label className="field grow">
+                <span>Speed · {boot.settings.voice.speechRate.toFixed(2)}×</span>
+                <input
+                  className="slider"
+                  type="range"
+                  min={0.5}
+                  max={2}
+                  step={0.05}
+                  value={boot.settings.voice.speechRate}
+                  onChange={(event) =>
+                    void saveSettings({
+                      voice: {
+                        ...boot.settings.voice,
+                        speechRate: Number(event.target.value),
+                      },
+                    })
+                  }
+                />
+              </label>
+              <label className="field grow">
+                <span>Volume · {Math.round(boot.settings.voice.volume * 100)}%</span>
+                <input
+                  className="slider"
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={boot.settings.voice.volume}
+                  onChange={(event) =>
+                    void saveSettings({
+                      voice: { ...boot.settings.voice, volume: Number(event.target.value) },
+                    })
+                  }
+                />
+              </label>
+            </div>
+
+            <div className="row" style={{ gap: 18 }}>
+              <Toggle
+                checked={boot.settings.voice.autoSpeak}
+                onChange={(value) =>
+                  void saveSettings({ voice: { ...boot.settings.voice, autoSpeak: value } })
+                }
+                label="Speak chat replies"
+              />
               <Toggle
                 checked={boot.settings.voice.handsFree}
                 onChange={(value) =>
                   void saveSettings({ voice: { ...boot.settings.voice, handsFree: value } })
                 }
-                label="Hands-free"
+                label="Live Talk hands-free"
               />
               <Toggle
                 checked={boot.settings.voice.bargeIn}
@@ -299,9 +431,94 @@ export function SettingsView({ boot, refresh, notify }: ViewProps) {
                 label="Barge-in"
               />
             </div>
+
+            <Field
+              label="Microphone"
+              hint="Used for Live Talk and dictation. Live Talk also falls back to the system default."
+            >
+              <div className="row">
+                <select
+                  className="select grow"
+                  value={boot.settings.voice.inputDevice ?? ''}
+                  onChange={(event) =>
+                    void saveSettings({
+                      voice: { ...boot.settings.voice, inputDevice: event.target.value || null },
+                    })
+                  }
+                >
+                  <option value="">System default</option>
+                  {mics.map((device, index) => (
+                    <option key={device.deviceId || index} value={device.deviceId}>
+                      {device.label || `Input ${index + 1}`}
+                    </option>
+                  ))}
+                </select>
+                <button className="btn small" onClick={() => void requestMic()}>
+                  {micTest === 'recording' ? 'Listening…' : micTest === 'ok' ? 'Test again' : 'Test mic'}
+                </button>
+              </div>
+            </Field>
+            {micTest === 'recording' && (
+              <div className="progress">
+                <div
+                  className="progress-bar"
+                  style={{ width: `${Math.min(100, Math.round(micLevel * 320))}%` }}
+                />
+              </div>
+            )}
+
+            <div className="divider" />
+
+            <Field
+              label="Local Whisper binary"
+              hint="Optional. Point at whisper-cli.exe; empty means auto-detect on PATH."
+            >
+              <input
+                className="input mono"
+                placeholder="C:\\Tools\\whisper\\whisper-cli.exe"
+                value={boot.settings.voice.localSttBinary ?? ''}
+                onChange={(event) =>
+                  void saveSettings({
+                    voice: {
+                      ...boot.settings.voice,
+                      localSttBinary: event.target.value || null,
+                    },
+                  })
+                }
+              />
+            </Field>
+            <Field
+              label="Local Whisper model"
+              hint={
+                localModels
+                  ? `ggml model file. Models folder: ${localModels.modelsDir}`
+                  : 'ggml model file, for example ggml-base.en.bin'
+              }
+            >
+              <input
+                className="input mono"
+                placeholder="C:\\Models\\ggml-base.en.bin"
+                value={boot.settings.voice.localSttModel ?? ''}
+                onChange={(event) =>
+                  void saveSettings({
+                    voice: {
+                      ...boot.settings.voice,
+                      localSttModel: event.target.value || null,
+                    },
+                  })
+                }
+              />
+            </Field>
+            {localModels && (
+              <div className={`banner ${localModels.available ? 'info' : ''}`}>
+                <Icon name="info" size={16} />
+                <span>{localModels.detail}</span>
+              </div>
+            )}
+
             <span className="hint">
-              Microphone and speaker selection uses the Windows default devices; speech is streamed
-              to your chosen provider only when you talk.
+              Recognition audio is only sent to a provider when you use that provider. The Windows
+              voices and any local model work with no account and no network.
             </span>
           </div>
         </Panel>

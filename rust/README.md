@@ -21,7 +21,8 @@ backed by an in-process Rust core — no Python, Node, Docker, Postgres or Redis
   computer-use, data and automation roles, each with a scoped tool set and step budget.
 - **Memory** — working, episodic, semantic, preference and procedural, with extraction,
   dedupe, supersession, expiry and export.
-- **Voice** — push-to-talk and hands-free Live Talk with VAD, barge-in and streaming speech.
+- **Voice** — works with no account: Windows voices speak, whisper.cpp transcribes
+  offline, push-to-talk and hands-free Live Talk with VAD, barge-in and interruption.
 - **Windows control** — screenshots, OCR, UI Automation, windows, launch, input, clipboard,
   all permission-gated and audited.
 - **Browser (CDP), MCP (stdio + HTTP), integrations, automations, sync, signed updates.**
@@ -86,6 +87,45 @@ crates/kaal-updater   signed manifests, Ed25519 verification
 Windows figures depend on the machine; the same paths run in CI on `windows-latest`.
 See `PROGRESS.md` for verified status.
 
+## Voice
+
+| Path | Needs | Status |
+| --- | --- | --- |
+| Speech out | anything | Windows voices through WebView2 `speechSynthesis`, selectable, with rate and volume |
+| Speech in — webview | Chrome/Edge | works in the dev server, absent in WebView2 (detected at runtime) |
+| Speech in — local | whisper.cpp + a ggml model | offline, set the paths in Settings → Voice |
+| Speech in/out — cloud | an OpenAI key | optional |
+
+The UI asks the webview which voices exist and asks the backend what it can probe,
+then shows only what would really run. `GET /api/voice/status` returns that merged
+answer; a provider is never advertised as available when it is not installed.
+Live Talk is a real loop (listen → silence → transcribe → answer → speak → listen)
+with barge-in, and Settings → Voice holds the voice, speed, volume, mode switches
+and device choice, all persisted in SQLite. Details: `docs/VOICE.md`.
+
+## Integrations
+
+Account connections are verified before they count as connected, and a verified
+connection is what registers the connector's actions as agent tools:
+
+- **Sign-in**: OAuth with PKCE for Gmail, Calendar, Drive, Sheets, OneDrive and
+  Dropbox (`/api/integrations/oauth/start` → provider → `/callback`), or a pasted
+  token for GitHub, WhatsApp Business, MongoDB, PostgreSQL and custom REST.
+- **Secrets**: only in the OS credential vault; SQLite keeps the key name, the API
+  returns `hasCredential`, and errors are redacted.
+- **States**: connected, expired, error, disconnected, disabled — derived from the
+  last real verification call, never from saving a form.
+- **Lifecycle**: test, reconnect, disconnect (keeps the config, revokes the secret,
+  unregisters the tools) and remove.
+- **Tools**: each action carries a risk level; write actions need approval below
+  `execute` autonomy. Setup steps per provider are in the app and in
+  `docs/INTEGRATIONS.md`.
+
+No connector was exercised against a live provider account in this environment
+(no credentials). Every connector path, the OAuth state machine and the whole
+connect → verify → tools → disconnect lifecycle are covered by tests against stub
+providers that speak the documented REST shapes.
+
 ## Configuration
 
 | Variable | Purpose |
@@ -94,6 +134,7 @@ See `PROGRESS.md` for verified status.
 | `KAAL_PORT` | HTTP port for the core |
 | `KAAL_TOKEN` | Bearer token required by every route except `/api/health` |
 | `KAAL_WEB_DIST` | Built frontend to serve |
+| `KAAL_BIND` | Bind address for development containers (default `127.0.0.1`) |
 | `KAAL_APP_EXE` | Executable registered for Windows start-at-login |
 | `KAAL_UPDATE_ENDPOINT`, `KAAL_UPDATE_PUBKEY` | Signed update manifest and Ed25519 key |
 

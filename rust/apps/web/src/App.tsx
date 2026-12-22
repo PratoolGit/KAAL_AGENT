@@ -205,13 +205,19 @@ export default function App() {
               {providerCount ? 'AI ready' : 'no provider'}
             </Badge>
             <Badge tone="cyan">autonomy {boot.settings.autonomyLevel}/3</Badge>
+            <button className="btn small" onClick={() => setWizard(true)}>
+              <Icon name="sparkles" size={14} /> Setup
+            </button>
             <button className="btn small" onClick={() => void refresh()}>
               <Icon name="refresh" size={14} /> Refresh
             </button>
           </div>
         </header>
 
-        <div className={`content ${view === 'chat' || view === 'live' ? 'flush' : ''}`}>
+        <div
+          key={view}
+          className={`content page-enter ${view === 'chat' || view === 'live' ? 'flush' : ''}`}
+        >
           {view === 'home' && (
             <HomeView boot={boot} refresh={refresh} notify={notify} navigate={setView} />
           )}
