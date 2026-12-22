@@ -20,6 +20,7 @@ use serde_json::Value;
 
 pub mod github;
 pub mod google;
+pub mod oauth;
 pub mod storage_cloud;
 pub mod whatsapp;
 
@@ -420,6 +421,55 @@ pub fn catalog() -> Vec<IntegrationCatalogEntry> {
     ]
 }
 
+/// Action names a connector of this kind exposes. Built from the connector
+/// itself so the UI and the tool registry can never drift apart.
+pub fn catalog_actions(kind: IntegrationKind) -> Vec<&'static str> {
+    probe_connector(kind)
+        .map(|connector| {
+            connector
+                .actions()
+                .into_iter()
+                .map(|action| action.name)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+struct NoTransport;
+
+#[async_trait]
+impl HttpTransport for NoTransport {
+    async fn execute(&self, _request: HttpRequest) -> Result<kaal_core::HttpResponse> {
+        Err(KaalError::Internal(
+            "connector probe has no transport".into(),
+        ))
+    }
+
+    async fn execute_stream(&self, _request: HttpRequest) -> Result<(u16, kaal_core::ByteStream)> {
+        Err(KaalError::Internal(
+            "connector probe has no transport".into(),
+        ))
+    }
+}
+
+/// Construct a connector with placeholder credentials; nothing is called.
+fn probe_connector(kind: IntegrationKind) -> Option<Arc<dyn Connector>> {
+    let store: SharedCredentialStore = Arc::new(kaal_security::MemoryCredentialStore::new());
+    let mut config = IntegrationConfig::new(kind, "probe");
+    for (key, value) in [
+        ("client_id", "probe"),
+        ("client_secret", "probe"),
+        ("phone_number_id", "probe"),
+        ("base_url", "https://example.com"),
+    ] {
+        config.settings.insert(key.to_string(), value.to_string());
+    }
+    if let Some(key) = config.credential_key.as_deref() {
+        store.set(key, "probe").ok()?;
+    }
+    build(&config, store, Arc::new(NoTransport)).ok()
+}
+
 /// Validate before saving; catches the common mistakes early.
 pub fn validate_config(config: &IntegrationConfig) -> Result<()> {
     if config.name.trim().is_empty() {
@@ -445,6 +495,9 @@ pub fn validate_config(config: &IntegrationConfig) -> Result<()> {
         }
         IntegrationKind::WhatsApp => {
             config.require_setting("phone_number_id")?;
+        }
+        IntegrationKind::GoogleSheets => {
+            config.require_setting("spreadsheet_id")?;
         }
         _ => {}
     }

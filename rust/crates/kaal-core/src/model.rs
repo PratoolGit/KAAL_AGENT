@@ -1219,12 +1219,17 @@ impl RoutingMode {
     }
 }
 
+/// Voice settings. Every field is `serde(default)` so settings written by an
+/// older build keep loading after an upgrade instead of resetting to defaults.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct VoicePreferences {
     pub input_device: Option<String>,
     pub output_device: Option<String>,
+    /// `browser` (Web Speech in the webview), `local-whisper` (whisper.cpp) or
+    /// `openai-whisper`.
     pub stt_provider: String,
+    /// `browser` (installed Windows voices) or `openai-tts`.
     pub tts_provider: String,
     pub tts_voice: Option<String>,
     pub wake_word: Option<String>,
@@ -1232,6 +1237,14 @@ pub struct VoicePreferences {
     pub hands_free: bool,
     pub barge_in: bool,
     pub speech_rate: f32,
+    /// 0.0–1.0 playback volume applied by the webview.
+    pub volume: f32,
+    /// Speak assistant replies in Chat as well as Live Talk.
+    pub auto_speak: bool,
+    /// Path to a `whisper-cli` binary; empty means auto-detect on `PATH`.
+    pub local_stt_binary: Option<String>,
+    /// Path to a ggml/gguf model for the local transcriber.
+    pub local_stt_model: Option<String>,
 }
 
 impl Default for VoicePreferences {
@@ -1245,14 +1258,54 @@ impl Default for VoicePreferences {
             wake_word: Some("kaal".into()),
             push_to_talk: true,
             hands_free: false,
-            barge_in: false,
+            barge_in: true,
             speech_rate: 1.0,
+            volume: 1.0,
+            auto_speak: false,
+            local_stt_binary: None,
+            local_stt_model: None,
         }
     }
 }
 
+impl VoicePreferences {
+    /// Clamp user-supplied numbers into the ranges the players accept.
+    pub fn normalize(&mut self) {
+        self.speech_rate = if self.speech_rate.is_finite() {
+            self.speech_rate.clamp(0.5, 2.0)
+        } else {
+            1.0
+        };
+        self.volume = if self.volume.is_finite() {
+            self.volume.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        if self
+            .wake_word
+            .as_deref()
+            .is_some_and(|w| w.trim().is_empty())
+        {
+            self.wake_word = None;
+        }
+        self.wake_word = self
+            .wake_word
+            .take()
+            .map(|word| word.trim().to_lowercase())
+            .filter(|word| !word.is_empty());
+        self.local_stt_binary = clean_path(self.local_stt_binary.take());
+        self.local_stt_model = clean_path(self.local_stt_model.take());
+    }
+}
+
+fn clean_path(value: Option<String>) -> Option<String> {
+    value
+        .map(|path| path.trim().to_string())
+        .filter(|path| !path.is_empty())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct AppSettings {
     pub theme: String,
     pub default_model: Option<String>,

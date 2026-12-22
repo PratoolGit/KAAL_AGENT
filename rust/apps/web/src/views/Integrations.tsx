@@ -1,59 +1,235 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../api';
-import type { IntegrationCatalogRow, IntegrationRow } from '../types';
+import type { IntegrationCatalogRow, IntegrationRow, OAuthProviderRow } from '../types';
 import type { ViewProps } from '../App';
 import { Badge, Empty, Field, Modal, Panel, formatTime } from '../components/ui';
 import { Icon } from '../icons';
 
+interface CatalogLoad {
+  catalog: IntegrationCatalogRow[];
+  configured: IntegrationRow[];
+}
+
+type Tab = 'signin' | 'token';
+
+const SETUP: Record<string, string[]> = {
+  gmail: [
+    'Google Cloud Console → APIs & Services → enable the Gmail API.',
+    'Create an OAuth client of type “Desktop app”, then copy its client id and secret.',
+    'Sign in below; KAAL stores the refresh token in Windows Credential Manager.',
+  ],
+  google_calendar: [
+    'Enable the Google Calendar API in your Cloud project.',
+    'Create a Desktop OAuth client and copy the client id and secret.',
+    'Sign in below — KAAL requests calendar read/write scope.',
+  ],
+  google_drive: [
+    'Enable the Google Drive API in your Cloud project.',
+    'Create a Desktop OAuth client and copy its credentials.',
+    'Sign in below; Drive access is verified with a real about() call.',
+  ],
+  google_sheets: [
+    'Enable the Google Sheets API, then create a Desktop OAuth client.',
+    'Sign in below. The spreadsheet id is passed when the agent reads or appends rows.',
+    'KAAL verifies the credential with a real sheets call.',
+  ],
+  github: ['Create a fine-grained PAT with the scopes you need and paste it below.'],
+  whatsapp: [
+    'In Meta Business Suite open WhatsApp → API Setup.',
+    'Paste the system-user token and the phone number id.',
+    'KAAL checks the phone-number node before marking the account connected.',
+  ],
+  mongodb: ['Paste a connection string (mongodb+srv://…) and the database name.'],
+  postgresql: ['Paste a libpq URL. Tools issue read-only queries and cap rows with max_rows.'],
+  onedrive: ['Create a Microsoft Entra app with delegated Files.ReadWrite, then sign in below.'],
+  dropbox: ['Create a Dropbox app with files.content.write and files.metadata.read.'],
+  rest_api: ['Provide an https base URL and a bearer token or API key header.'],
+};
+
+const OAUTH_KINDS = new Set([
+  'gmail',
+  'google_calendar',
+  'google_drive',
+  'google_sheets',
+  'onedrive',
+  'dropbox',
+]);
+
+const STATUS_TONE: Record<string, 'green' | 'amber' | 'red' | 'default' | 'cyan'> = {
+  connected: 'green',
+  connecting: 'cyan',
+  expired: 'amber',
+  error: 'red',
+  disconnected: 'default',
+  disabled: 'default',
+};
+
+const STATUS_LABEL: Record<string, string> = {
+  connected: 'Connected',
+  connecting: 'Connecting',
+  expired: 'Needs re-auth',
+  error: 'Error',
+  disconnected: 'Not connected',
+  disabled: 'Disabled',
+};
+
 export function IntegrationsView({ notify, refresh }: ViewProps) {
   const [catalog, setCatalog] = useState<IntegrationCatalogRow[]>([]);
   const [configured, setConfigured] = useState<IntegrationRow[]>([]);
+  const [oauthKinds, setOauthKinds] = useState<Set<string>>(new Set());
   const [target, setTarget] = useState<IntegrationCatalogRow | null>(null);
+  const [editing, setEditing] = useState<IntegrationRow | null>(null);
+  const [tab, setTab] = useState<Tab>('signin');
   const [settings, setSettings] = useState<Record<string, string>>({});
   const [secret, setSecret] = useState('');
-  const [busy, setBusy] = useState(false);
+  const [clientId, setClientId] = useState('');
+  const [clientSecret, setClientSecret] = useState('');
+  const [busy, setBusy] = useState<string | null>(null);
+  const [pendingKind, setPendingKind] = useState<string | null>(null);
+  const [verifyingId, setVerifyingId] = useState<string | null>(null);
+  const popup = useRef<Window | null>(null);
 
   const load = useCallback(async () => {
-    const data = await api.get<{
-      catalog: IntegrationCatalogRow[];
-      configured: IntegrationRow[];
-    }>('/integrations');
+    const [data, providers] = await Promise.all([
+      api.get<CatalogLoad>('/integrations'),
+      api
+        .get<{ providers: OAuthProviderRow[] }>('/integrations/oauth/providers')
+        .catch(() => ({ providers: [] })),
+    ]);
     setCatalog(data.catalog);
     setConfigured(data.configured);
+    setOauthKinds(new Set(providers.providers.map((provider) => provider.kind)));
   }, []);
 
   useEffect(() => {
     void load().catch((error: Error) => notify(error.message, 'error'));
   }, [load, notify]);
 
-  const connect = async () => {
+  // While a sign-in window is open, watch the list until the provider appears.
+  useEffect(() => {
+    if (!pendingKind) return;
+    const timer = window.setInterval(() => {
+      void load()
+        .then(async () => {
+          const row = configured.find((item) => item.kind === pendingKind);
+          if (!row) return;
+          setPendingKind(null);
+          popup.current?.close();
+          popup.current = null;
+          if (row.connected) {
+            notify(`${row.name} connected and verified`);
+          } else {
+            notify(row.lastError ?? `${row.name} could not be verified`, 'error');
+          }
+          await refresh();
+        })
+        .catch(() => undefined);
+    }, 1500);
+    return () => window.clearInterval(timer);
+  }, [pendingKind, configured, load, notify, refresh]);
+
+  const open = (entry: IntegrationCatalogRow, existing?: IntegrationRow) => {
+    setTarget(entry);
+    setEditing(existing ?? null);
+    setSettings(existing?.settings ?? {});
+    setSecret('');
+    setClientId(existing?.settings.client_id ?? '');
+    setClientSecret('');
+    setTab(OAUTH_KINDS.has(entry.kind) ? 'signin' : 'token');
+  };
+
+  const close = () => {
+    setTarget(null);
+    setEditing(null);
+    setSecret('');
+    setClientSecret('');
+    setSettings({});
+  };
+
+  const connectWithToken = async () => {
     if (!target) return;
-    setBusy(true);
+    setBusy('token');
     try {
-      await api.post('/integrations', {
-        kind: target.kind,
-        name: target.name,
-        settings,
-        secret: secret.trim() || undefined,
-      });
-      notify(`${target.name} connected`);
-      setTarget(null);
-      setSettings({});
-      setSecret('');
+      const result = await api.post<{
+        connected: boolean;
+        integration: IntegrationRow;
+        error: string | null;
+        detail: string | null;
+      }>(
+        '/integrations',
+        {
+          id: editing?.id,
+          kind: target.kind,
+          name: editing?.name ?? target.name,
+          settings,
+          secret: secret.trim() || undefined,
+        },
+      );
+      if (result.connected) {
+        notify(`${result.integration.name} verified${result.detail ? ` · ${result.detail}` : ''}`);
+        close();
+      } else {
+        notify(result.error ?? 'The provider rejected the credentials', 'error');
+      }
       await load();
       await refresh();
     } catch (error) {
       notify((error as Error).message, 'error');
     } finally {
-      setBusy(false);
+      setBusy(null);
+    }
+  };
+
+  const startOAuth = async () => {
+    if (!target) return;
+    const redirectUri = `${window.location.origin}/api/integrations/oauth/callback`;
+    setBusy('oauth');
+    try {
+      const started = await api.post<{ url: string }>('/integrations/oauth/start', {
+        kind: target.kind,
+        clientId,
+        clientSecret,
+        redirectUri,
+        settings,
+      });
+      popup.current = window.open(started.url, 'kaal-oauth', 'width=520,height=680');
+      setPendingKind(target.kind);
+      setBusy(null);
+      if (!popup.current) {
+        notify(
+          'The sign-in window was blocked. Allow pop-ups for KAAL, or use the token tab instead.',
+          'error',
+        );
+      }
+    } catch (error) {
+      setBusy(null);
+      notify((error as Error).message, 'error');
     }
   };
 
   const test = async (row: IntegrationRow) => {
+    setVerifyingId(row.id);
     try {
-      const result = await api.post<{ detail: string }>(`/integrations/${row.id}/test`);
-      notify(result.detail || `${row.name} responded`);
+      const result = await api.post<{ ok: boolean; detail: string | null; error: string | null }>(
+        `/integrations/${row.id}/test`,
+      );
+      if (result.ok) notify(result.detail ?? `${row.name} responded`);
+      else notify(result.error ?? `${row.name} did not respond`, 'error');
       await load();
+      await refresh();
+    } catch (error) {
+      notify((error as Error).message, 'error');
+    } finally {
+      setVerifyingId(null);
+    }
+  };
+
+  const disconnect = async (row: IntegrationRow) => {
+    try {
+      await api.post(`/integrations/${row.id}/disconnect`);
+      notify(`${row.name} disconnected — its stored secret was deleted`);
+      await load();
+      await refresh();
     } catch (error) {
       notify((error as Error).message, 'error');
     }
@@ -62,123 +238,329 @@ export function IntegrationsView({ notify, refresh }: ViewProps) {
   const remove = async (row: IntegrationRow) => {
     try {
       await api.delete(`/integrations/${row.id}`);
+      notify(`${row.name} removed`);
       await load();
       await refresh();
-      notify(`${row.name} removed`);
     } catch (error) {
       notify((error as Error).message, 'error');
     }
   };
 
+  const catalogEntry = (kind: string) => catalog.find((entry) => entry.kind === kind);
+  const supportsOAuth = target ? oauthKinds.has(target.kind) : false;
+
   return (
     <div className="stack">
+      <div className="grid cols-4 stagger">
+        <ConnectedStat rows={configured} status="connected" label="Connected" />
+        <ConnectedStat rows={configured} status="error" label="Needs attention" />
+        <ConnectedStat rows={configured} status="disconnected" label="Disconnected" />
+        <div className="stat">
+          <div className="stat-value">{configured.reduce((sum, row) => sum + row.actions.length, 0)}</div>
+          <div className="stat-label">Agent actions</div>
+          <div className="stat-hint">Only verified connections expose tools.</div>
+        </div>
+      </div>
+
+      {configured.length > 0 && (
+        <Panel
+          title="Your accounts"
+          subtitle="Secrets live in Windows Credential Manager and never reach the page"
+          tight
+        >
+          <div className="grid cols-2 stagger">
+            {configured.map((row) => (
+              <article
+                key={row.id}
+                className={`integration-card ${row.connected ? 'connected' : ''}`}
+              >
+                <div className="integration-head">
+                  <div className="icon-tile">
+                    <Icon name="integrations" size={15} />
+                  </div>
+                  <div className="grow">
+                    <div className="list-title">{row.name}</div>
+                    <div className="list-meta">
+                      {catalogEntry(row.kind)?.name ?? row.kind} · checked{' '}
+                      {formatTime(row.lastCheckedAt)}
+                    </div>
+                  </div>
+                  <span className={`status-pill badge ${STATUS_TONE[row.status] ?? ''}`}>
+                    <span className={`dot ${row.connected ? '' : row.status === 'expired' ? 'warn' : 'off'}`} />
+                    {STATUS_LABEL[row.status] ?? row.status}
+                  </span>
+                </div>
+
+                {row.lastError && (
+                  <div className="banner" style={{ fontSize: 11 }}>
+                    <Icon name="x" size={13} />
+                    <span>{row.lastError}</span>
+                  </div>
+                )}
+
+                <div className="row" style={{ gap: 5 }}>
+                  <span className="chip">{row.actions.length} actions</span>
+                  {Object.entries(row.settings)
+                    .slice(0, 2)
+                    .map(([key, value]) => (
+                      <span className="chip mono" key={key}>
+                        {key}={truncate(value)}
+                      </span>
+                    ))}
+                </div>
+
+                <div className="row" style={{ gap: 6 }}>
+                  <button
+                    className="btn small"
+                    disabled={verifyingId === row.id}
+                    onClick={() => void test(row)}
+                  >
+                    {verifyingId === row.id ? 'Testing…' : 'Test'}
+                  </button>
+                  <button
+                    className="btn small"
+                    onClick={() => {
+                      const entry = catalogEntry(row.kind);
+                      if (entry) open(entry, row);
+                    }}
+                  >
+                    {row.connected ? 'Edit' : 'Reconnect'}
+                  </button>
+                  {row.hasCredential && (
+                    <button className="btn small ghost" onClick={() => void disconnect(row)}>
+                      Disconnect
+                    </button>
+                  )}
+                  <div className="grow" />
+                  <button
+                    className="icon-btn"
+                    aria-label={`Remove ${row.name}`}
+                    onClick={() => void remove(row)}
+                  >
+                    <Icon name="trash" size={13} />
+                  </button>
+                </div>
+              </article>
+            ))}
+          </div>
+        </Panel>
+      )}
+
       <Panel
-        title="Connected accounts"
-        subtitle="Credentials live in Windows Credential Manager, never in SQLite"
+        title="Catalog"
+        subtitle="Each connection is verified against the provider's own endpoint"
         tight
       >
-        {configured.length === 0 ? (
-          <Empty title="Nothing connected yet" icon="integrations">
-            Pick a service below. KAAL validates the connection with a real API call before it marks
-            the account connected.
-          </Empty>
+        {catalog.length === 0 ? (
+          <Empty title="Loading connectors" icon="integrations" />
         ) : (
-          <div className="list">
-            {configured.map((row) => (
-              <div className="list-row" key={row.id}>
-                <Icon name="integrations" size={16} />
-                <div className="grow">
-                  <div className="list-title">{row.name}</div>
-                  <div className="list-meta">
-                    {row.kind} · checked {formatTime(row.lastCheckedAt)}
-                    {row.lastError ? ` · ${row.lastError}` : ''}
+          <div className="grid cols-3 stagger">
+            {catalog.map((entry) => {
+              const rows = configured.filter((row) => row.kind === entry.kind);
+              const connected = rows.some((row) => row.connected);
+              const steps = SETUP[entry.kind] ?? [];
+              return (
+                <article className="integration-card" key={entry.kind}>
+                  <div className="integration-head">
+                    <div className="icon-tile">
+                      <Icon name={connected ? 'check' : 'integrations'} size={15} />
+                    </div>
+                    <div className="grow">
+                      <div className="list-title">{entry.name}</div>
+                      <div className="list-meta">{entry.auth}</div>
+                    </div>
+                    {connected && <Badge tone="green">in use</Badge>}
                   </div>
-                </div>
-                <Badge tone={row.connected ? 'green' : 'red'}>
-                  {row.connected ? 'connected' : 'error'}
-                </Badge>
-                <button className="btn small" onClick={() => void test(row)}>
-                  Test
-                </button>
-                <button className="icon-btn" aria-label="Remove integration" onClick={() => void remove(row)}>
-                  <Icon name="trash" size={13} />
-                </button>
-              </div>
-            ))}
+                  <p className="hint" style={{ minHeight: 34 }}>
+                    {entry.description}
+                  </p>
+                  {steps.length > 0 && (
+                    <details>
+                      <summary className="small muted" style={{ cursor: 'pointer' }}>
+                        Setup
+                      </summary>
+                      <ol className="hint" style={{ paddingLeft: 16, margin: '6px 0 0' }}>
+                        {steps.map((step) => (
+                          <li key={step}>{step}</li>
+                        ))}
+                      </ol>
+                    </details>
+                  )}
+                  <div className="row">
+                    <button className="btn small" onClick={() => open(entry)}>
+                      <Icon name="plus" size={12} /> {connected ? 'Add another' : 'Connect'}
+                    </button>
+                    <span className="small dim">
+                      {entry.settings.length > 0 ? entry.settings.join(' · ') : 'no settings'}
+                    </span>
+                  </div>
+                </article>
+              );
+            })}
           </div>
         )}
       </Panel>
 
-      <Panel title="Catalog" subtitle="Official APIs and documented auth flows" tight>
-        <div className="grid cols-3">
-          {catalog.map((entry) => (
-            <div className="panel tight" key={entry.kind} style={{ background: 'rgba(255,255,255,.02)' }}>
-              <div className="panel-head" style={{ marginBottom: 8 }}>
-                <div className="panel-title">{entry.name}</div>
-                <div className="spacer" />
-                <Badge tone="cyan">{entry.auth}</Badge>
-              </div>
-              <p className="hint" style={{ minHeight: 44 }}>
-                {entry.description}
-              </p>
-              <button
-                className="btn small"
-                onClick={() => {
-                  setTarget(entry);
-                  setSettings({});
-                  setSecret('');
-                }}
-              >
-                <Icon name="plus" size={13} /> Connect
-              </button>
-            </div>
-          ))}
-        </div>
-      </Panel>
-
       {target && (
         <Modal
-          title={`Connect ${target.name}`}
-          subtitle={`${target.auth} · settings: ${target.settings.join(', ') || 'none'}`}
-          onClose={() => setTarget(null)}
+          title={`${editing ? 'Reconnect' : 'Connect'} ${target.name}`}
+          subtitle={target.auth}
+          onClose={close}
         >
           <div className="stack">
-            {target.settings.map((key) => (
-              <Field key={key} label={key}>
+            {supportsOAuth && (
+              <div className="segmented" style={{ alignSelf: 'flex-start' }}>
+                <button
+                  className={`segment ${tab === 'signin' ? 'active' : ''}`}
+                  onClick={() => setTab('signin')}
+                >
+                  Sign in with {target.name}
+                </button>
+                <button
+                  className={`segment ${tab === 'token' ? 'active' : ''}`}
+                  onClick={() => setTab('token')}
+                >
+                  Paste a token
+                </button>
+              </div>
+            )}
+
+            {target.settings
+              .filter((key) => !(supportsOAuth && (key === 'client_id' || key === 'client_secret')))
+              .map((key) => (
+                <Field key={key} label={key}>
+                  <input
+                    className="input"
+                    value={settings[key] ?? ''}
+                    onChange={(event) => setSettings({ ...settings, [key]: event.target.value })}
+                    placeholder={placeholderFor(key)}
+                  />
+                </Field>
+              ))}
+
+            {tab === 'signin' && supportsOAuth && (
+              <>
+                <Field label="OAuth client id" hint="From your provider's app console.">
+                  <input
+                    className="input"
+                    value={clientId}
+                    onChange={(event) => setClientId(event.target.value)}
+                  />
+                </Field>
+                <Field label="OAuth client secret">
+                  <input
+                    className="input"
+                    type="password"
+                    value={clientSecret}
+                    onChange={(event) => setClientSecret(event.target.value)}
+                  />
+                </Field>
+                <div className="banner info">
+                  <Icon name="shield" size={16} />
+                  <span>
+                    KAAL opens the provider's consent page, then exchanges the code on this machine
+                    with PKCE. The refresh token goes straight to the credential vault. Add{' '}
+                    <span className="mono">
+                      {window.location.origin}/api/integrations/oauth/callback
+                    </span>{' '}
+                    as an allowed redirect URI.
+                  </span>
+                </div>
+              </>
+            )}
+
+            {tab === 'token' && (
+              <Field
+                label="Secret"
+                hint={
+                  editing?.hasCredential
+                    ? 'Leave empty to keep the stored secret.'
+                    : 'Stored in the OS credential vault, never in SQLite.'
+                }
+              >
                 <input
                   className="input"
-                  value={settings[key] ?? ''}
-                  onChange={(event) => setSettings({ ...settings, [key]: event.target.value })}
+                  type="password"
+                  value={secret}
+                  onChange={(event) => setSecret(event.target.value)}
+                  placeholder="Paste the API key, token or connection string"
                 />
               </Field>
-            ))}
-            <Field label="Secret / token" hint="Stored in the OS credential vault.">
-              <input
-                className="input"
-                type="password"
-                value={secret}
-                onChange={(event) => setSecret(event.target.value)}
-                placeholder="Paste the API key or token"
-              />
-            </Field>
-            <div className="banner info">
-              <Icon name="shield" size={16} />
-              <span>
-                KAAL calls the provider's own endpoint to verify access. A failed check leaves the
-                integration disconnected and reports the provider error.
-              </span>
-            </div>
+            )}
+
+            {pendingKind && (
+              <div className="banner">
+                <Icon name="refresh" size={16} />
+                <span>
+                  Waiting for the provider… complete the sign-in in the window that just opened.
+                  KAAL will close it automatically.
+                </span>
+              </div>
+            )}
+
             <div className="row end">
-              <button className="btn" onClick={() => setTarget(null)}>
+              <button className="btn" onClick={close}>
                 Cancel
               </button>
-              <button className="btn primary" disabled={busy} onClick={() => void connect()}>
-                {busy ? 'Verifying…' : 'Connect & verify'}
-              </button>
+              {tab === 'signin' && supportsOAuth ? (
+                <button
+                  className="btn primary"
+                  disabled={busy !== null || !clientId.trim() || !clientSecret.trim()}
+                  onClick={() => void startOAuth()}
+                >
+                  {busy === 'oauth' ? 'Opening…' : 'Open sign-in'}
+                </button>
+              ) : (
+                <button
+                  className="btn primary"
+                  disabled={busy !== null}
+                  onClick={() => void connectWithToken()}
+                >
+                  {busy === 'token' ? 'Verifying…' : 'Connect & verify'}
+                </button>
+              )}
             </div>
           </div>
         </Modal>
       )}
     </div>
   );
+}
+
+function ConnectedStat({
+  rows,
+  status,
+  label,
+}: {
+  rows: IntegrationRow[];
+  status: string;
+  label: string;
+}) {
+  const count = rows.filter((row) => row.status === status).length;
+  return (
+    <div className="stat">
+      <div className="stat-value">{count}</div>
+      <div className="stat-label">{label}</div>
+    </div>
+  );
+}
+
+function placeholderFor(key: string): string {
+  switch (key) {
+    case 'base_url':
+      return 'https://api.example.com';
+    case 'spreadsheet_id':
+      return '1AbCdEf…';
+    case 'phone_number_id':
+      return '1234567890';
+    case 'calendar_id':
+      return 'primary';
+    default:
+      return '';
+  }
+}
+
+function truncate(value: string): string {
+  const clean = value.replace(/\/\/[^@]*@/, '//');
+  return clean.length > 22 ? `${clean.slice(0, 21)}…` : clean;
 }

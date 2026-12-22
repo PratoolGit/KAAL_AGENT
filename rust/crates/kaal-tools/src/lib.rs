@@ -116,6 +116,15 @@ impl ToolRegistry {
         self.tools.write().remove(name);
     }
 
+    /// Remove every tool whose name starts with `prefix`, used when an
+    /// integration is disconnected or deleted so its actions stop being callable.
+    pub fn unregister_prefix(&self, prefix: &str) -> usize {
+        let mut tools = self.tools.write();
+        let before = tools.len();
+        tools.retain(|name, _| !name.starts_with(prefix));
+        before - tools.len()
+    }
+
     pub fn set_enabled(&self, name: &str, enabled: bool) {
         let mut disabled = self.disabled.write();
         if enabled {

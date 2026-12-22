@@ -4,6 +4,8 @@ import type { AgentRoleRow, Conversation, Message } from '../types';
 import type { ViewProps } from '../App';
 import { Badge, Empty, Spinner, formatTime } from '../components/ui';
 import { Icon } from '../icons';
+import { useDictation } from '../voice/useDictation';
+import { SystemSpeaker, detectCapabilities } from '../voice/speech';
 
 interface Pending {
   text: string;
@@ -38,6 +40,35 @@ export function ChatView({ boot, notify, refresh }: ViewProps) {
   const [busy, setBusy] = useState(false);
   const [attachment, setAttachment] = useState<{ name: string; content: string } | null>(null);
   const abort = useRef<AbortController | null>(null);
+  const speaker = useRef(new SystemSpeaker());
+
+  const dictation = useDictation({
+    deviceId: boot.settings.voice.inputDevice,
+    onText: (text) => setDraft((current) => (current ? `${current} ${text}` : text)),
+    onError: (message) => notify(message, 'error'),
+  });
+
+  /** Read an assistant reply aloud with the installed voices (or the cloud voice). */
+  const speak = async (text: string) => {
+    if (!text.trim()) return;
+    const caps = await detectCapabilities();
+    if (caps.synthesis) {
+      await speaker.current.speak(text, {
+        voiceURI: boot.settings.voice.ttsVoice,
+        rate: boot.settings.voice.speechRate,
+        volume: boot.settings.voice.volume,
+      });
+      return;
+    }
+    try {
+      const clip = await api.post<{ mime: string; audioBase64: string }>('/live/speak', { text });
+      const audio = new Audio(`data:${clip.mime};base64,${clip.audioBase64}`);
+      audio.volume = boot.settings.voice.volume ?? 1;
+      await audio.play();
+    } catch (error) {
+      notify(`Speech unavailable: ${(error as Error).message}`, 'error');
+    }
+  };
 
   useEffect(() => {
     void api
@@ -160,6 +191,9 @@ export function ChatView({ boot, notify, refresh }: ViewProps) {
               if (!activeId && conversationId) setActiveId(conversationId);
               void loadConversations();
               void refresh();
+              if (boot.settings.voice.autoSpeak && event.content) {
+                void speak(event.content);
+              }
               break;
             case 'approval':
               notify('KAAL needs approval for a tool. Raise autonomy in Agents or run in Ask mode.', 'error');
@@ -412,6 +446,19 @@ export function ChatView({ boot, notify, refresh }: ViewProps) {
                 onClick={() => fileInput.current?.click()}
               >
                 <Icon name="upload" size={14} />
+              </button>
+              <button
+                className={`icon-btn ${dictation.listening ? 'recording' : ''}`}
+                aria-label={dictation.listening ? 'Stop dictation' : 'Dictate a message'}
+                title={dictation.listening ? 'Stop dictation' : 'Dictate a message'}
+                onClick={() => dictation.toggle()}
+                style={
+                  dictation.listening
+                    ? { color: '#fda4af', background: 'rgba(248,113,113,.16)' }
+                    : undefined
+                }
+              >
+                <Icon name={dictation.listening ? 'stop' : 'live'} size={14} />
               </button>
               <select
                 className="select compact"

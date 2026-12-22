@@ -167,6 +167,8 @@ pub struct AppState {
     pub scheduler: Arc<Scheduler>,
     pub sync: Arc<kaal_sync::SyncEngine>,
     pub mcp: RwLock<HashMap<String, Arc<McpClient>>>,
+    /// In-flight OAuth authorizations (single use, ten minute lifetime).
+    pub oauth: crate::oauth::OAuthBroker,
     pub events: broadcast::Sender<KaalEvent>,
     pub token: String,
 }
@@ -261,6 +263,7 @@ impl AppState {
             scheduler,
             sync,
             mcp: RwLock::new(HashMap::new()),
+            oauth: crate::oauth::OAuthBroker::new(),
             events,
             token,
         });
@@ -318,10 +321,16 @@ impl AppState {
         Ok(tools.len())
     }
 
+    /// Stopping a server also drops its tools: a stopped server must not keep
+    /// advertising callable schemas to the agent.
     pub async fn stop_mcp_server(&self, id: &str) {
         let client = self.mcp.write().remove(id);
         if let Some(client) = client {
+            let removed = self
+                .tools
+                .unregister_prefix(&kaal_mcp::tool_prefix(&client.config.name));
             client.shutdown().await;
+            tracing::info!(server = %client.config.name, tools = removed, "MCP server stopped");
         }
     }
 
@@ -426,6 +435,21 @@ impl AppState {
             model,
             reason: selection.reason,
         })
+    }
+
+    /// Expose a verified connector's actions to the agent.
+    pub fn register_integration_tools(&self, connector: &Arc<dyn kaal_integrations::Connector>) {
+        let prefix = format!("integration.{}.", connector.kind().as_str());
+        self.tools.unregister_prefix(&prefix);
+        for tool in integration_tools(std::slice::from_ref(connector)) {
+            self.tools.register(tool);
+        }
+    }
+
+    /// Stop exposing a connector's actions, e.g. after a disconnect or delete.
+    pub fn unregister_integration_tools(&self, kind: kaal_core::IntegrationKind) {
+        self.tools
+            .unregister_prefix(&format!("integration.{}.", kind.as_str()));
     }
 
     pub fn agent_config(&self) -> AgentConfig {

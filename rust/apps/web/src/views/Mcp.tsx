@@ -57,10 +57,14 @@ export function McpView({ notify, refresh }: ViewProps) {
     }
   };
 
-  const action = async (row: McpRow, kind: 'start' | 'stop') => {
+  const action = async (row: McpRow, kind: 'start' | 'stop' | 'reconnect') => {
     try {
       const result = await api.post<{ tools?: number }>(`/mcp/${row.id}/${kind}`);
-      notify(kind === 'start' ? `Started with ${result.tools ?? 0} tools` : 'Server stopped');
+      notify(
+        kind === 'stop'
+          ? 'Server stopped'
+          : `${kind === 'reconnect' ? 'Reconnected' : 'Started'} with ${result.tools ?? 0} tools`,
+      );
       await load();
       await refresh();
     } catch (error) {
@@ -109,13 +113,25 @@ export function McpView({ notify, refresh }: ViewProps) {
                 <Badge tone={row.running ? 'green' : 'amber'}>
                   {row.running ? 'running' : 'stopped'}
                 </Badge>
+                <Badge tone={row.toolCount > 0 ? 'cyan' : 'amber'}>
+                  {row.toolCount} tools
+                </Badge>
                 <Badge tone={row.trusted ? 'cyan' : 'red'}>
                   {row.trusted ? 'trusted' : 'untrusted'}
                 </Badge>
                 {row.running ? (
-                  <button className="btn small" onClick={() => void action(row, 'stop')}>
-                    Stop
-                  </button>
+                  <>
+                    <button
+                      className="btn small"
+                      onClick={() => void action(row, 'reconnect')}
+                      title="Restart the server and re-discover its tools"
+                    >
+                      Reconnect
+                    </button>
+                    <button className="btn small" onClick={() => void action(row, 'stop')}>
+                      Stop
+                    </button>
+                  </>
                 ) : (
                   <button className="btn small" onClick={() => void action(row, 'start')}>
                     Start
