@@ -144,6 +144,22 @@ pub fn router_with_dist(state: Arc<AppState>, dist: std::path::PathBuf) -> Route
         )
         .route("/integrations/oauth/providers", get(oauth_providers))
         .route("/integrations/oauth/start", post(oauth_start))
+        .route("/google/account", get(google_account))
+        .route(
+            "/google/client",
+            get(google_client)
+                .post(save_google_client)
+                .delete(clear_google_client),
+        )
+        .route("/google/connect", post(google_connect))
+        .route(
+            "/google/services/{kind}/authorize",
+            post(google_authorize_service),
+        )
+        .route("/google/flows/{id}", get(google_flow))
+        .route("/google/flows/{id}/cancel", post(google_cancel_flow))
+        .route("/google/refresh", post(google_refresh))
+        .route("/google/disconnect", post(google_disconnect))
         .route("/computer/status", get(computer_status))
         .route("/computer/screenshot", post(computer_screenshot))
         .route("/computer/windows", get(computer_windows))
@@ -1130,7 +1146,7 @@ async fn list_integrations(State(state): State<Arc<AppState>>) -> ApiResult {
 }
 
 /// Status is derived, never optimistic: `connected` only after a verified call.
-fn integration_status(config: &kaal_core::IntegrationConfig) -> &'static str {
+pub(crate) fn integration_status(config: &kaal_core::IntegrationConfig) -> &'static str {
     if !config.enabled {
         "disabled"
     } else if config.connected {
@@ -1158,7 +1174,7 @@ fn integration_json(config: &kaal_core::IntegrationConfig) -> Value {
         "enabled": config.enabled,
         "connected": config.connected,
         "status": integration_status(config),
-        "settings": config.settings,
+        "settings": public_settings(&config.settings),
         "lastError": config.last_error,
         "lastCheckedAt": config.last_checked_at,
         "hasCredential": config.credential_key.is_some(),
@@ -1167,7 +1183,36 @@ fn integration_json(config: &kaal_core::IntegrationConfig) -> Value {
     })
 }
 
-fn action_names(kind: kaal_core::IntegrationKind) -> Vec<&'static str> {
+/// Setting names that hold a credential rather than configuration. They are
+/// never returned to the page and never persisted in SQLite.
+fn is_secret_setting(key: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "secret"
+            | "client_secret"
+            | "token"
+            | "api_key"
+            | "apikey"
+            | "password"
+            | "bearer"
+            | "access_token"
+            | "refresh_token"
+            | "connection_string"
+    )
+}
+
+fn public_settings(
+    settings: &std::collections::BTreeMap<String, String>,
+) -> std::collections::BTreeMap<String, String> {
+    settings
+        .iter()
+        .filter(|(key, _)| !is_secret_setting(key))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect()
+}
+
+pub(crate) fn action_names(kind: kaal_core::IntegrationKind) -> Vec<&'static str> {
     kaal_integrations::catalog_actions(kaal_api_kind(kind))
 }
 
@@ -1255,6 +1300,11 @@ async fn save_integration(
         .as_ref()
         .map(|config| config.id)
         .unwrap_or_else(kaal_core::IntegrationId::new);
+    let submitted_settings = body
+        .settings
+        .clone()
+        .or_else(|| existing.as_ref().map(|c| c.settings.clone()))
+        .unwrap_or_default();
     let mut config = kaal_core::IntegrationConfig {
         id,
         kind,
@@ -1264,11 +1314,9 @@ async fn save_integration(
             .filter(|name| !name.trim().is_empty())
             .or_else(|| existing.as_ref().map(|c| c.display_name.clone()))
             .unwrap_or_else(|| kind.display_name().to_string()),
-        settings: body
-            .settings
-            .clone()
-            .or_else(|| existing.as_ref().map(|c| c.settings.clone()))
-            .unwrap_or_default(),
+        // A credential pasted into a settings field is dropped: secrets belong
+        // in the vault, never in SQLite or the page.
+        settings: public_settings(&submitted_settings),
         credential_key: existing
             .as_ref()
             .and_then(|c| c.credential_key.clone())
@@ -1318,6 +1366,16 @@ pub async fn verify_and_record_state(
     state: &Arc<AppState>,
     config: &mut kaal_core::IntegrationConfig,
 ) -> Option<String> {
+    verify_and_record_state_with(state, config, state.http.clone()).await
+}
+
+/// Verification with an explicit transport (used by tests and by account
+/// refreshes that already hold one).
+pub async fn verify_and_record_state_with(
+    state: &Arc<AppState>,
+    config: &mut kaal_core::IntegrationConfig,
+    http: Arc<dyn kaal_core::HttpTransport>,
+) -> Option<String> {
     config.last_checked_at = Some(chrono::Utc::now());
     if !config.enabled {
         config.connected = false;
@@ -1325,7 +1383,7 @@ pub async fn verify_and_record_state(
         state.unregister_integration_tools(config.kind);
         return None;
     }
-    match crate::state::build_connector(config, state.vault.clone(), state.http.clone()) {
+    match crate::state::build_connector(config, state.vault.clone(), http) {
         Err(error) => {
             config.connected = false;
             config.last_error = Some(error.to_string());
@@ -1572,6 +1630,129 @@ fn escape_html(value: &str) -> String {
         .replace('>', "&gt;")
         .replace('"', "&quot;")
         .replace('\'', "&#39;")
+}
+
+// ---------------------------------------------------------------------------
+// Google account (native browser sign-in)
+// ---------------------------------------------------------------------------
+
+/// The Connected Accounts view: identity, granted permissions and services.
+async fn google_account(State(state): State<Arc<AppState>>) -> ApiResult {
+    let view = crate::google_oauth::account_view(&state).await?;
+    Ok(Json(serde_json::to_value(view)?))
+}
+
+async fn google_client(State(state): State<Arc<AppState>>) -> ApiResult {
+    let view = crate::google_oauth::client_view(&state).await;
+    Ok(Json(serde_json::to_value(view)?))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GoogleClientBody {
+    client_id: String,
+    #[serde(default)]
+    client_secret: Option<String>,
+}
+
+/// Save the local OAuth client id (and optional secret, which goes to the vault).
+async fn save_google_client(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<GoogleClientBody>,
+) -> ApiResult {
+    let view =
+        crate::google_oauth::save_client(&state, &body.client_id, body.client_secret.as_deref())
+            .await?;
+    Ok(Json(serde_json::to_value(view)?))
+}
+
+async fn clear_google_client(State(state): State<Arc<AppState>>) -> ApiResult {
+    let view = crate::google_oauth::clear_client(&state).await?;
+    Ok(Json(serde_json::to_value(view)?))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GoogleConnectBody {
+    #[serde(default)]
+    services: Vec<String>,
+}
+
+fn parse_services(raw: &[String]) -> Result<Vec<crate::google_oauth::GoogleService>> {
+    raw.iter()
+        .map(|value| {
+            crate::google_oauth::GoogleService::parse(value).ok_or_else(|| {
+                KaalError::InvalidInput(format!(
+                    "`{value}` is not a Google service KAAL knows (gmail, google_drive, \
+                     google_calendar, google_sheets)"
+                ))
+            })
+        })
+        .collect()
+}
+
+/// Start "Connect Google". Identity scopes only unless services are named.
+async fn google_connect(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<GoogleConnectBody>,
+) -> ApiResult {
+    let services = parse_services(&body.services)?;
+    let flow =
+        crate::google_oauth::start_flow(&state, crate::google_oauth::Purpose::Connect { services })
+            .await?;
+    Ok(Json(serde_json::to_value(flow)?))
+}
+
+/// Add one service's permission to the connected account (incremental consent).
+async fn google_authorize_service(
+    State(state): State<Arc<AppState>>,
+    Path(kind): Path<String>,
+) -> ApiResult {
+    let service = crate::google_oauth::GoogleService::parse(&kind).ok_or_else(|| {
+        KaalError::InvalidInput(format!("`{kind}` is not a Google service KAAL knows"))
+    })?;
+    if crate::google_oauth::GoogleAccount::load(&state.db)
+        .await?
+        .is_none()
+    {
+        return Err(KaalError::Auth(
+            "Connect a Google account first, then authorize services one at a time.".into(),
+        )
+        .into());
+    }
+    let flow = crate::google_oauth::start_flow(
+        &state,
+        crate::google_oauth::Purpose::AuthorizeService(service),
+    )
+    .await?;
+    Ok(Json(serde_json::to_value(flow)?))
+}
+
+async fn google_flow(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> ApiResult {
+    let flow = crate::google_oauth::flow_view(&state, &id)?;
+    Ok(Json(serde_json::to_value(flow)?))
+}
+
+async fn google_cancel_flow(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> ApiResult {
+    let flow = crate::google_oauth::cancel_flow(&state, &id)?;
+    Ok(Json(serde_json::to_value(flow)?))
+}
+
+/// Re-verify the account and every authorized service with real API calls.
+async fn google_refresh(State(state): State<Arc<AppState>>) -> ApiResult {
+    match crate::google_oauth::refresh_account(&state).await {
+        Ok(view) => Ok(Json(json!({ "account": view, "ok": true }))),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Revoke the grant at Google, delete every stored token and stop the tools.
+async fn google_disconnect(State(state): State<Arc<AppState>>) -> ApiResult {
+    let report = crate::google_oauth::disconnect(&state).await?;
+    Ok(Json(serde_json::to_value(report)?))
 }
 
 // ---------------------------------------------------------------------------

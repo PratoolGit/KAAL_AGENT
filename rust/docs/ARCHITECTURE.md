@@ -23,6 +23,31 @@ opens the window at `http://127.0.0.1:<port>/?token=…` and installs a tray ico
 IPC commands exist: the UI can only call the HTTP API, and the API only calls controlled
 Rust services.
 
+## Google sign-in
+
+Google is the only OAuth provider with a purpose-built flow, because it must not
+be authorized in a webview:
+
+```
+UI ──POST /api/google/connect──► apps/api
+                                   ├─ bind 127.0.0.1:0        (google_oauth::callback)
+                                   ├─ state + PKCE verifier   (google_oauth)
+                                   ├─ open default browser    (google_oauth::browser)
+   ◄── {flowId, authUrl, redirectUri}
+                                   ┊
+browser ──GET /oauth2callback?code&state──► loopback listener (state checked, single use)
+                                   ├─ POST /token (code + code_verifier)
+                                   ├─ GET  /v1/userinfo  → verified email
+                                   ├─ vault: refresh token (+ per-service copies)
+                                   ├─ SQLite: email, subject, scopes
+                                   └─ verify each authorized service with its own API
+UI ──GET /api/google/flows/{id}──► pending | succeeded | cancelled | timed_out | error
+```
+
+A service integration carries `granted_scopes`; `kaal-integrations` refuses to
+build a Google connector whose scope is missing, so consent is enforced before a
+tool can be registered or called. Details: `docs/GOOGLE_ACCOUNT.md`.
+
 ## Layering rules
 
 1. `kaal-core` holds models, errors, events and I/O traits (`HttpTransport`, `Clock`).

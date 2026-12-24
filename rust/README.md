@@ -108,15 +108,22 @@ and device choice, all persisted in SQLite. Details: `docs/VOICE.md`.
 Account connections are verified before they count as connected, and a verified
 connection is what registers the connector's actions as agent tools:
 
-- **Sign-in**: OAuth with PKCE for Gmail, Calendar, Drive, Sheets, OneDrive and
-  Dropbox (`/api/integrations/oauth/start` → provider → `/callback`), or a pasted
-  token for GitHub, WhatsApp Business, MongoDB, PostgreSQL and custom REST.
+- **Google account**: native OAuth 2.0 + PKCE in your default browser with an
+  ephemeral loopback redirect. Connecting asks only for name, email and picture;
+  Gmail, Drive, Calendar and Sheets are authorized one at a time afterwards
+  (`/api/google/*`). See [Google account](docs/GOOGLE_ACCOUNT.md).
+- **Other sign-ins**: OAuth with PKCE for OneDrive and Dropbox
+  (`/api/integrations/oauth/start` → provider → `/callback`), or a pasted token for
+  GitHub, WhatsApp Business, MongoDB, PostgreSQL and custom REST. Google is never
+  authorized in an embedded window.
 - **Secrets**: only in the OS credential vault; SQLite keeps the key name, the API
-  returns `hasCredential`, and errors are redacted.
+  returns `hasCredential`, settings that look like credentials are dropped, and
+  errors are redacted.
 - **States**: connected, expired, error, disconnected, disabled — derived from the
   last real verification call, never from saving a form.
 - **Lifecycle**: test, reconnect, disconnect (keeps the config, revokes the secret,
-  unregisters the tools) and remove.
+  unregisters the tools) and remove. `POST /api/google/disconnect` also revokes the
+  grant at Google.
 - **Tools**: each action carries a risk level; write actions need approval below
   `execute` autonomy. Setup steps per provider are in the app and in
   `docs/INTEGRATIONS.md`.

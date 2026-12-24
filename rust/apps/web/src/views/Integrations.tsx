@@ -4,6 +4,7 @@ import type { IntegrationCatalogRow, IntegrationRow, OAuthProviderRow } from '..
 import type { ViewProps } from '../App';
 import { Badge, Empty, Field, Modal, Panel, formatTime } from '../components/ui';
 import { Icon } from '../icons';
+import { GoogleAccountView } from './GoogleAccount';
 
 interface CatalogLoad {
   catalog: IntegrationCatalogRow[];
@@ -13,26 +14,6 @@ interface CatalogLoad {
 type Tab = 'signin' | 'token';
 
 const SETUP: Record<string, string[]> = {
-  gmail: [
-    'Google Cloud Console → APIs & Services → enable the Gmail API.',
-    'Create an OAuth client of type “Desktop app”, then copy its client id and secret.',
-    'Sign in below; KAAL stores the refresh token in Windows Credential Manager.',
-  ],
-  google_calendar: [
-    'Enable the Google Calendar API in your Cloud project.',
-    'Create a Desktop OAuth client and copy the client id and secret.',
-    'Sign in below — KAAL requests calendar read/write scope.',
-  ],
-  google_drive: [
-    'Enable the Google Drive API in your Cloud project.',
-    'Create a Desktop OAuth client and copy its credentials.',
-    'Sign in below; Drive access is verified with a real about() call.',
-  ],
-  google_sheets: [
-    'Enable the Google Sheets API, then create a Desktop OAuth client.',
-    'Sign in below. The spreadsheet id is passed when the agent reads or appends rows.',
-    'KAAL verifies the credential with a real sheets call.',
-  ],
   github: ['Create a fine-grained PAT with the scopes you need and paste it below.'],
   whatsapp: [
     'In Meta Business Suite open WhatsApp → API Setup.',
@@ -46,14 +27,10 @@ const SETUP: Record<string, string[]> = {
   rest_api: ['Provide an https base URL and a bearer token or API key header.'],
 };
 
-const OAUTH_KINDS = new Set([
-  'gmail',
-  'google_calendar',
-  'google_drive',
-  'google_sheets',
-  'onedrive',
-  'dropbox',
-]);
+const OAUTH_KINDS = new Set(['onedrive', 'dropbox']);
+
+/** Google services are authorized through the connected Google account. */
+const GOOGLE_KINDS = new Set(['gmail', 'google_drive', 'google_calendar', 'google_sheets']);
 
 const STATUS_TONE: Record<string, 'green' | 'amber' | 'red' | 'default' | 'cyan'> = {
   connected: 'green',
@@ -249,8 +226,13 @@ export function IntegrationsView({ notify, refresh }: ViewProps) {
   const catalogEntry = (kind: string) => catalog.find((entry) => entry.kind === kind);
   const supportsOAuth = target ? oauthKinds.has(target.kind) : false;
 
+  const visibleCatalog = catalog.filter((entry) => !GOOGLE_KINDS.has(entry.kind));
+  const visibleConfigured = configured.filter((row) => !GOOGLE_KINDS.has(row.kind));
+
   return (
     <div className="stack">
+      <GoogleAccountView notify={notify} refresh={refresh} />
+
       <div className="grid cols-4 stagger">
         <ConnectedStat rows={configured} status="connected" label="Connected" />
         <ConnectedStat rows={configured} status="error" label="Needs attention" />
@@ -262,14 +244,14 @@ export function IntegrationsView({ notify, refresh }: ViewProps) {
         </div>
       </div>
 
-      {configured.length > 0 && (
+      {visibleConfigured.length > 0 && (
         <Panel
-          title="Your accounts"
+          title="Other connected accounts"
           subtitle="Secrets live in Windows Credential Manager and never reach the page"
           tight
         >
           <div className="grid cols-2 stagger">
-            {configured.map((row) => (
+            {visibleConfigured.map((row) => (
               <article
                 key={row.id}
                 className={`integration-card ${row.connected ? 'connected' : ''}`}
@@ -351,11 +333,11 @@ export function IntegrationsView({ notify, refresh }: ViewProps) {
         subtitle="Each connection is verified against the provider's own endpoint"
         tight
       >
-        {catalog.length === 0 ? (
+        {visibleCatalog.length === 0 ? (
           <Empty title="Loading connectors" icon="integrations" />
         ) : (
           <div className="grid cols-3 stagger">
-            {catalog.map((entry) => {
+            {visibleCatalog.map((entry) => {
               const rows = configured.filter((row) => row.kind === entry.kind);
               const connected = rows.some((row) => row.connected);
               const steps = SETUP[entry.kind] ?? [];

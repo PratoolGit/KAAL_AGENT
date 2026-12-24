@@ -14,6 +14,42 @@ use crate::{ActionSpec, ApiClient, Connector, IntegrationConfig, IntegrationKind
 const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 const API_BASE: &str = "https://www.googleapis.com";
 
+/// The OAuth scope a connector of this kind cannot work without.
+pub fn required_scope(kind: IntegrationKind) -> Option<&'static str> {
+    Some(match kind {
+        IntegrationKind::Gmail => "https://www.googleapis.com/auth/gmail.modify",
+        IntegrationKind::GoogleDrive => "https://www.googleapis.com/auth/drive.readonly",
+        IntegrationKind::GoogleCalendar => "https://www.googleapis.com/auth/calendar",
+        IntegrationKind::GoogleSheets => "https://www.googleapis.com/auth/spreadsheets",
+        _ => return None,
+    })
+}
+
+/// True when the space-separated granted-scope list contains `scope`.
+pub fn grants(granted_scopes: &str, scope: &str) -> bool {
+    granted_scopes
+        .split_whitespace()
+        .any(|granted| granted == scope)
+}
+
+/// Refuse to build a connector whose consent does not include its scope, so an
+/// agent tool can never call an API the account never authorized.
+fn ensure_authorized(config: &IntegrationConfig, kind: IntegrationKind) -> Result<()> {
+    let (Some(granted), Some(required)) = (config.setting("granted_scopes"), required_scope(kind))
+    else {
+        // Legacy connections created before scopes were recorded keep working;
+        // the provider still refuses anything they were not granted.
+        return Ok(());
+    };
+    if grants(granted, required) {
+        return Ok(());
+    }
+    Err(KaalError::Auth(format!(
+        "{} is not authorised yet: KAAL does not have the Google permission `{required}`.          Authorize it under Settings → Integrations → Google account, then try again.",
+        config.name
+    )))
+}
+
 pub struct GoogleConnector {
     api: ApiClient,
     name: String,
@@ -34,13 +70,17 @@ impl GoogleConnector {
             config.setting("client_id").unwrap_or_default(),
             config.setting("client_secret").unwrap_or_default(),
         );
-        if parsed.client_id.trim().is_empty() || parsed.client_secret.trim().is_empty() {
+        if parsed.client_id.trim().is_empty() {
             return Err(KaalError::Config(format!(
-                "{} needs OAuth client credentials. Connect it with the Google sign-in flow, or \
-                 add `client_id` and `client_secret` to its settings.",
+                "{} needs a Google OAuth client id. Connect it with the Google sign-in flow \
+                 (Settings → Integrations → Google account), or add `client_id` to its settings.",
                 config.name
             )));
         }
+        // Desktop ("installed app") clients are public: PKCE, the single-use
+        // state and the loopback redirect are the security boundary, and a
+        // client secret is optional.
+        ensure_authorized(config, config.kind)?;
         Ok(Self {
             api: ApiClient::new(http.clone(), API_BASE),
             name: config.name.clone(),
@@ -585,8 +625,89 @@ mod tests {
             SecretString::new("bare-refresh-token"),
         )
         .err()
-        .expect("must fail without client credentials");
-        assert!(error.to_string().contains("client credentials"));
+        .expect("must fail without a client id");
+        assert!(error.to_string().contains("client id"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_connector_without_its_scope_refuses_to_run() {
+        let mut config = config(IntegrationKind::Gmail);
+        config.settings.insert(
+            "granted_scopes".into(),
+            "openid email profile https://www.googleapis.com/auth/drive.readonly".into(),
+        );
+        let error = GoogleConnector::new(
+            MockTransport::new(vec![]),
+            &config,
+            SecretString::new("refresh"),
+        )
+        .err()
+        .expect("gmail without its scope must not build");
+        assert!(matches!(error, KaalError::Auth(_)), "{error}");
+        assert!(error.to_string().contains("gmail.modify"), "{error}");
+        assert!(error.to_string().contains("Google account"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_connector_with_its_scope_is_authorized() {
+        let mut config = config(IntegrationKind::GoogleCalendar);
+        config.settings.insert(
+            "granted_scopes".into(),
+            "openid email profile https://www.googleapis.com/auth/calendar".into(),
+        );
+        let connector = GoogleConnector::new(
+            MockTransport::new(vec![]),
+            &config,
+            SecretString::new("refresh"),
+        )
+        .expect("calendar scope is granted");
+        assert_eq!(connector.kind(), IntegrationKind::GoogleCalendar);
+    }
+
+    #[test]
+    fn scope_matching_is_exact() {
+        assert!(grants(
+            "openid https://www.googleapis.com/auth/calendar",
+            "https://www.googleapis.com/auth/calendar"
+        ));
+        assert!(!grants(
+            "openid https://www.googleapis.com/auth/calendars",
+            "https://www.googleapis.com/auth/calendar"
+        ));
+        assert!(!grants("", "https://www.googleapis.com/auth/calendar"));
+        assert_eq!(
+            required_scope(IntegrationKind::GoogleDrive),
+            Some("https://www.googleapis.com/auth/drive.readonly")
+        );
+        assert_eq!(required_scope(IntegrationKind::GitHub), None);
+    }
+
+    #[tokio::test]
+    async fn a_public_client_without_a_secret_can_refresh() {
+        let transport = MockTransport::new(vec![MockResponse::json(
+            json!({"access_token": "at", "expires_in": 3600}),
+        )]);
+        let mut config = IntegrationConfig::new(IntegrationKind::Gmail, "Gmail");
+        config
+            .settings
+            .insert("client_id".into(), "desktop-client".into());
+        config.settings.insert(
+            "granted_scopes".into(),
+            "https://www.googleapis.com/auth/gmail.modify".into(),
+        );
+        let connector = GoogleConnector::new(
+            transport.clone(),
+            &config,
+            SecretString::new("refresh-token"),
+        )
+        .expect("a desktop client needs no secret");
+        connector.access_token().await.unwrap();
+        let body = transport
+            .last_request()
+            .and_then(|request| request.body_string())
+            .unwrap();
+        assert!(body.contains("client_id=desktop-client"));
+        assert!(!body.contains("client_secret"), "{body}");
     }
 
     #[tokio::test]

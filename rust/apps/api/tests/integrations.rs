@@ -465,7 +465,7 @@ async fn oauth_start_returns_a_provider_url_and_rejects_remote_redirects() {
             "POST",
             "/api/integrations/oauth/start",
             json!({
-                "kind": "gmail",
+                "kind": "onedrive",
                 "clientId": "cid",
                 "clientSecret": "csecret",
                 "redirectUri": "http://127.0.0.1:41821/api/integrations/oauth/callback",
@@ -477,7 +477,7 @@ async fn oauth_start_returns_a_provider_url_and_rejects_remote_redirects() {
         body["url"]
             .as_str()
             .unwrap()
-            .starts_with("https://accounts.google.com/o/oauth2/v2/auth?")
+            .starts_with("https://login.microsoftonline.com/")
     );
     assert!(!body.to_string().contains("csecret"));
 
@@ -486,7 +486,7 @@ async fn oauth_start_returns_a_provider_url_and_rejects_remote_redirects() {
             "POST",
             "/api/integrations/oauth/start",
             json!({
-                "kind": "gmail",
+                "kind": "onedrive",
                 "clientId": "cid",
                 "clientSecret": "csecret",
                 "redirectUri": "https://evil.example.com/cb",
@@ -494,6 +494,30 @@ async fn oauth_start_returns_a_provider_url_and_rejects_remote_redirects() {
         )
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn google_sign_in_never_uses_the_embedded_oauth_window() {
+    let h = harness().await;
+    let (status, body) = h
+        .send(
+            "POST",
+            "/api/integrations/oauth/start",
+            json!({
+                "kind": "gmail",
+                "clientId": "cid",
+                "clientSecret": "csecret",
+                "redirectUri": "http://127.0.0.1:41821/api/integrations/oauth/callback",
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("native Google sign-in")
+    );
 }
 
 #[tokio::test]

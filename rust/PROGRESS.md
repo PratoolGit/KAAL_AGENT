@@ -1,3 +1,41 @@
+# KAAL Rust rebuild — progress
+
+Updated: 2026-12-24 · version 0.3.0
+
+## Google account sign-in — implemented, tests green, live-account check pending
+
+Native desktop Google OAuth replaces the in-app consent window for every Google
+provider:
+
+- `apps/api/src/google_oauth/` — authorization code + PKCE (S256), single-use
+  256-bit state, ephemeral `127.0.0.1` loopback callback, default-browser launch,
+  timeout/cancel/denial handling, userinfo identity check, incremental scopes,
+  vault persistence, refresh, revocation and disconnect.
+- `apps/api/src/routes.rs` — `/api/google/*` (account, client, connect, per-service
+  authorize, flow status/cancel, refresh, disconnect). The legacy embedded-window
+  OAuth endpoint now refuses Google kinds.
+- `crates/kaal-integrations/src/google.rs` — a connector refuses to build when the
+  account's `granted_scopes` lacks its scope, so tools cannot run unauthorized.
+- `apps/web/src/views/GoogleAccount.tsx` — connected-account panel: email, status,
+  per-service authorization, granted permissions, disconnect/reconnect, client id
+  configuration.
+- `docs/GOOGLE_ACCOUNT.md` — Cloud setup, scope table, API, token lifecycle,
+  troubleshooting.
+
+| Check | Result |
+| --- | --- |
+| `cargo test --workspace --exclude kaal-desktop` | 352 passed, 0 failed |
+| `cargo clippy --workspace --exclude kaal-desktop --all-targets -- -D warnings` | clean |
+| `cargo fmt --all --check` | clean |
+| Frontend `tsc --noEmit` / `vitest run` / `vite build` | pass / 23 passed / pass |
+| Google suite (`google_oauth` unit + API + connector + panel) | 43 + 13 + 5 + 5 |
+| Live Google account (real client id, real consent) | **not run here** — needs a Desktop OAuth client; follow `docs/GOOGLE_ACCOUNT.md#manual-smoke-test-needs-a-real-client-id` |
+| Windows installer build | covered by `windows-installer.yml` on push to `main` |
+
+`kaal-desktop` is excluded locally because the Linux container has no
+WebKitGTK/Tauri system packages; `rust-ci.yml` builds it on `ubuntu-latest` and
+`windows-latest`.
+
 ## 0.2.0 — released
 
 Published: <https://github.com/PratoolGit/KAAL_AGENT/releases/tag/v0.2.0> (run 50612362601, tag `v0.2.0`, commit on `main`).
@@ -38,9 +76,6 @@ Published: <https://github.com/PratoolGit/KAAL_AGENT/releases/tag/v0.2.0> (run 5
 `native-windows-audio-discovery`, `voice-provider-fallback-ui`,
 `voice-vad-barge-in-orchestration`) were deleted after their PRs merged.
 
-# KAAL Rust rebuild — progress
-
-Updated: 2026-12-20 · version 0.2.0
 
 ## Verified state
 

@@ -245,6 +245,86 @@ export interface OAuthProviderRow {
   scopes: string[];
 }
 
+/** One permission row in the Google account panel. */
+export interface GooglePermissionRow {
+  scope: string;
+  label: string;
+  granted: boolean;
+  service: string | null;
+}
+
+export type GoogleServiceStatus =
+  | 'not_authorized'
+  | 'authorized'
+  | 'connected'
+  | 'disconnected'
+  | 'expired'
+  | 'error'
+  | 'disabled';
+
+export interface GoogleServiceRow {
+  kind: string;
+  name: string;
+  description: string;
+  scopes: string[];
+  authorized: boolean;
+  connected: boolean;
+  status: GoogleServiceStatus;
+  actions: string[];
+  integrationId: string | null;
+  lastError: string | null;
+}
+
+export interface GoogleAccountRow {
+  configured: boolean;
+  clientId: string | null;
+  clientSource: 'saved' | 'environment' | 'file' | null;
+  hasClientSecret: boolean;
+  configError: string | null;
+  connected: boolean;
+  status: 'connected' | 'expired' | 'error' | 'disconnected';
+  email: string | null;
+  name: string | null;
+  picture: string | null;
+  scopes: string[];
+  permissions: GooglePermissionRow[];
+  services: GoogleServiceRow[];
+  connectedAt: string | null;
+  checkedAt: string | null;
+  lastError: string | null;
+  permissionsUrl: string;
+}
+
+export interface GoogleClientRow {
+  configured: boolean;
+  clientId: string | null;
+  source: 'saved' | 'environment' | 'file' | null;
+  hasSecret: boolean;
+  error: string | null;
+}
+
+export type GoogleFlowStatus = 'pending' | 'succeeded' | 'cancelled' | 'timed_out' | 'error';
+
+export interface GoogleFlowRow {
+  id: string;
+  status: GoogleFlowStatus;
+  purpose: string;
+  email: string | null;
+  services: string[];
+  error: string | null;
+  openError: string | null;
+  authUrl: string;
+  redirectUri: string;
+  startedAt: string;
+}
+
+export interface GoogleDisconnectRow {
+  revoked: boolean;
+  revokeError: string | null;
+  services: string[];
+  account: GoogleAccountRow;
+}
+
 export interface ActivityRow {
   id: number;
   kind: string;

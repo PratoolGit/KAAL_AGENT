@@ -169,12 +169,26 @@ pub struct AppState {
     pub mcp: RwLock<HashMap<String, Arc<McpClient>>>,
     /// In-flight OAuth authorizations (single use, ten minute lifetime).
     pub oauth: crate::oauth::OAuthBroker,
+    /// Native Google sign-in flows (loopback callback, PKCE, system browser).
+    pub google: crate::google_oauth::GoogleFlows,
     pub events: broadcast::Sender<KaalEvent>,
     pub token: String,
 }
 
 impl AppState {
     pub async fn bootstrap(data_dir: PathBuf, token: String) -> Result<Arc<Self>> {
+        let http: Arc<dyn kaal_core::HttpTransport> =
+            Arc::new(kaal_core::http::ReqwestTransport::new());
+        Self::bootstrap_with_transport(data_dir, token, http).await
+    }
+
+    /// Bootstrap with an explicit HTTP transport. Tests use this so no call
+    /// leaves the machine; production always uses `bootstrap`.
+    pub async fn bootstrap_with_transport(
+        data_dir: PathBuf,
+        token: String,
+        http: Arc<dyn kaal_core::HttpTransport>,
+    ) -> Result<Arc<Self>> {
         std::fs::create_dir_all(&data_dir)?;
         let config_dir = data_dir.join("config");
         std::fs::create_dir_all(&config_dir)?;
@@ -183,8 +197,6 @@ impl AppState {
         db.migrate().await?;
 
         let vault = default_store(&config_dir)?;
-        let http: Arc<dyn kaal_core::HttpTransport> =
-            Arc::new(kaal_core::http::ReqwestTransport::new());
         let settings = db.load_settings().await.unwrap_or_default();
         let policy = Arc::new(RwLock::new(PermissionPolicy::default_for(
             settings.autonomy_level,
@@ -264,6 +276,7 @@ impl AppState {
             sync,
             mcp: RwLock::new(HashMap::new()),
             oauth: crate::oauth::OAuthBroker::new(),
+            google: crate::google_oauth::GoogleFlows::new(),
             events,
             token,
         });

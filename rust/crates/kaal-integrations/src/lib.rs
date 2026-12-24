@@ -234,11 +234,17 @@ pub fn build(
         IntegrationKind::Gmail
         | IntegrationKind::GoogleCalendar
         | IntegrationKind::GoogleDrive
-        | IntegrationKind::GoogleSheets => Ok(Arc::new(GoogleConnector::new(
-            http,
-            config,
-            secret(&credentials, config)?,
-        )?)),
+        | IntegrationKind::GoogleSheets => {
+            let credential = secret(&credentials, config).map_err(|error| match error {
+                KaalError::Auth(_) => KaalError::Auth(format!(
+                    "{} has no Google credential yet. Connect the account in \
+                     Settings → Integrations → Google account.",
+                    config.name
+                )),
+                other => other,
+            })?;
+            Ok(Arc::new(GoogleConnector::new(http, config, credential)?))
+        }
         IntegrationKind::WhatsApp => Ok(Arc::new(WhatsAppConnector::new(
             http,
             config,

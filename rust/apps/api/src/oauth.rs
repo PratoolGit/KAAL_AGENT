@@ -32,20 +32,8 @@ struct Provider {
 
 fn provider(kind: IntegrationKind) -> Option<Provider> {
     Some(match kind {
-        IntegrationKind::Gmail
-        | IntegrationKind::GoogleDrive
-        | IntegrationKind::GoogleCalendar
-        | IntegrationKind::GoogleSheets => Provider {
-            authorize_url: "https://accounts.google.com/o/oauth2/v2/auth",
-            token_url: "https://oauth2.googleapis.com/token",
-            scopes: kind.required_scopes(),
-            extra_authorize: &[
-                ("access_type", "offline"),
-                ("prompt", "consent"),
-                ("include_granted_scopes", "true"),
-            ],
-            extra_token: &[],
-        },
+        // Google is deliberately absent: it must be authorised in the user's
+        // default browser (`crate::google_oauth`), never in an embedded window.
         IntegrationKind::OneDrive => Provider {
             authorize_url: "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
             token_url: "https://login.microsoftonline.com/common/oauth2/v2.0/token",
@@ -126,6 +114,13 @@ impl OAuthBroker {
         redirect_uri: &str,
         settings: std::collections::BTreeMap<String, String>,
     ) -> Result<StartedFlow> {
+        if crate::google_oauth::GoogleService::from_kind(kind).is_some() {
+            return Err(KaalError::Config(format!(
+                "{} connects through the native Google sign-in: use Settings → Integrations → \
+                 Google account so the consent page opens in your default browser.",
+                kind.display_name()
+            )));
+        }
         let provider = provider(kind).ok_or_else(|| {
             KaalError::Config(format!(
                 "{} does not use a browser sign-in; connect it with a token",
@@ -135,6 +130,12 @@ impl OAuthBroker {
         let client_id = client_id.trim();
         let client_secret = client_secret.trim();
         let redirect_uri = redirect_uri.trim();
+        if crate::google_oauth::GoogleService::from_kind(kind).is_some() {
+            return Err(KaalError::Config(format!(
+                "{} connects through the native Google sign-in: use Settings → Integrations →                  Google account so the consent page opens in your default browser.",
+                kind.display_name()
+            )));
+        }
         if client_id.is_empty() {
             return Err(KaalError::InvalidInput(
                 "an OAuth client id is required for the sign-in flow".into(),
@@ -392,7 +393,6 @@ mod tests {
 
     #[test]
     fn only_oauth_kinds_are_supported() {
-        assert!(supports(IntegrationKind::Gmail));
         assert!(supports(IntegrationKind::OneDrive));
         assert!(supports(IntegrationKind::Dropbox));
         assert!(!supports(IntegrationKind::GitHub));
@@ -400,11 +400,36 @@ mod tests {
     }
 
     #[test]
-    fn authorization_url_carries_pkce_and_offline_access() {
+    fn google_is_never_served_by_the_embedded_window_flow() {
+        for kind in [
+            IntegrationKind::Gmail,
+            IntegrationKind::GoogleDrive,
+            IntegrationKind::GoogleCalendar,
+            IntegrationKind::GoogleSheets,
+        ] {
+            assert!(!supports(kind), "{kind:?}");
+        }
+        let broker = OAuthBroker::new();
+        let error = broker
+            .start(
+                IntegrationKind::Gmail,
+                "id",
+                "secret",
+                "http://127.0.0.1:1/cb",
+            )
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("native Google sign-in"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn authorization_url_carries_pkce_and_never_the_secret() {
         let broker = OAuthBroker::new();
         let flow = broker
             .start(
-                IntegrationKind::Gmail,
+                IntegrationKind::OneDrive,
                 "client-1",
                 "secret-1",
                 "http://127.0.0.1:41821/api/integrations/oauth/callback",
@@ -412,10 +437,10 @@ mod tests {
             .unwrap();
         assert!(
             flow.url
-                .starts_with("https://accounts.google.com/o/oauth2/v2/auth?")
+                .starts_with("https://login.microsoftonline.com/common/oauth2/v2.0/authorize?")
         );
         assert!(flow.url.contains("code_challenge_method=S256"));
-        assert!(flow.url.contains("access_type=offline"));
+        assert!(flow.url.contains("offline_access"));
         assert!(flow.url.contains("state="));
         assert!(!flow.url.contains("secret-1"));
     }
@@ -440,7 +465,7 @@ mod tests {
         let broker = OAuthBroker::new();
         let error = broker
             .start(
-                IntegrationKind::Gmail,
+                IntegrationKind::OneDrive,
                 "id",
                 "secret",
                 "https://evil.example.com/cb",
@@ -454,7 +479,12 @@ mod tests {
         let broker = OAuthBroker::new();
         assert!(
             broker
-                .start(IntegrationKind::Gmail, "id", "  ", "http://127.0.0.1:1/cb")
+                .start(
+                    IntegrationKind::Dropbox,
+                    "id",
+                    "  ",
+                    "http://127.0.0.1:1/cb"
+                )
                 .is_err()
         );
     }
@@ -482,7 +512,7 @@ mod tests {
         let broker = OAuthBroker::new();
         let flow = broker
             .start(
-                IntegrationKind::Gmail,
+                IntegrationKind::Dropbox,
                 "id",
                 "secret",
                 "http://127.0.0.1:1/cb",
@@ -502,7 +532,7 @@ mod tests {
         let broker = OAuthBroker::new();
         let flow = broker
             .start(
-                IntegrationKind::Gmail,
+                IntegrationKind::Dropbox,
                 "id",
                 "secret",
                 "http://127.0.0.1:1/cb",
