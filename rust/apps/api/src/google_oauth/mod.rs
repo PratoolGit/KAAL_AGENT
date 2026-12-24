@@ -1667,10 +1667,17 @@ mod tests {
     async fn state_with(transport: Arc<MockTransport>) -> (Arc<AppState>, tempfile::TempDir) {
         let dir = tempfile::tempdir().expect("tempdir");
         let http: Arc<dyn HttpTransport> = transport;
-        let state =
-            AppState::bootstrap_with_transport(dir.path().to_path_buf(), "test-token".into(), http)
-                .await
-                .expect("state");
+        // A per-test vault: the OS credential store is machine-wide, so tests
+        // must never touch the keys a real installation owns.
+        let vault: SharedCredentialStore = Arc::new(MemoryCredentialStore::new());
+        let state = AppState::bootstrap_with_services(
+            dir.path().to_path_buf(),
+            "test-token".into(),
+            http,
+            vault,
+        )
+        .await
+        .expect("state");
         (state, dir)
     }
 

@@ -11,6 +11,7 @@ use std::time::Duration;
 use kaal_ai::testing::{MockResponse, MockTransport};
 use kaal_api::google_oauth::browser::RecordingBrowser;
 use kaal_api::{AppState, router};
+use kaal_security::{MemoryCredentialStore, SharedCredentialStore};
 use serde_json::{Value, json};
 
 const CLIENT_ID: &str = "123-abc.apps.googleusercontent.com";
@@ -28,9 +29,12 @@ async fn harness(responses: Vec<MockResponse>) -> Harness {
     let token = "google-token".to_string();
     let transport = MockTransport::new(responses);
     let http: Arc<dyn kaal_core::HttpTransport> = transport;
-    let state = AppState::bootstrap_with_transport(dir.path().to_path_buf(), token.clone(), http)
-        .await
-        .expect("state");
+    // Per-test vault: the OS credential store is shared by every test process.
+    let vault: SharedCredentialStore = Arc::new(MemoryCredentialStore::new());
+    let state =
+        AppState::bootstrap_with_services(dir.path().to_path_buf(), token.clone(), http, vault)
+            .await
+            .expect("state");
     let opener = Arc::new(RecordingBrowser::new());
     state.google.use_opener(opener.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")

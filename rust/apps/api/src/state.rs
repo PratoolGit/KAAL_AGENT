@@ -189,6 +189,21 @@ impl AppState {
         token: String,
         http: Arc<dyn kaal_core::HttpTransport>,
     ) -> Result<Arc<Self>> {
+        let config_dir = data_dir.join("config");
+        let vault = default_store(&config_dir)?;
+        Self::bootstrap_with_services(data_dir, token, http, vault).await
+    }
+
+    /// Bootstrap with an explicit transport and credential store.
+    ///
+    /// Tests pass a per-test store: the OS vault is a machine-wide namespace, so
+    /// tests must not write the keys a real installation uses.
+    pub async fn bootstrap_with_services(
+        data_dir: PathBuf,
+        token: String,
+        http: Arc<dyn kaal_core::HttpTransport>,
+        vault: SharedCredentialStore,
+    ) -> Result<Arc<Self>> {
         std::fs::create_dir_all(&data_dir)?;
         let config_dir = data_dir.join("config");
         std::fs::create_dir_all(&config_dir)?;
@@ -196,7 +211,6 @@ impl AppState {
         let db = Arc::new(Database::open(data_dir.join("kaal.db")).await?);
         db.migrate().await?;
 
-        let vault = default_store(&config_dir)?;
         let settings = db.load_settings().await.unwrap_or_default();
         let policy = Arc::new(RwLock::new(PermissionPolicy::default_for(
             settings.autonomy_level,
