@@ -7,21 +7,21 @@ const MODE_KEY = 'kaal.theme.mode';
 export const THEME_CONCEPTS: { id: ThemeConcept; name: string; swatch: string; desc: string }[] = [
   {
     id: 'obsidian',
-    name: 'Obsidian Atelier',
-    swatch: '#8b7cf6',
-    desc: 'Warm graphite, silver type, restrained violet accent',
+    name: 'Nocturne',
+    swatch: '#7c8cff',
+    desc: 'Monochrome zinc surfaces, crisp white CTA, periwinkle presence orb',
   },
   {
     id: 'quartz',
-    name: 'Quartz Minimal',
+    name: 'Nocturne Sky',
     swatch: '#38bdf8',
-    desc: 'Crisp Nordic slate, hairline borders, focused sky accent',
+    desc: 'Monochrome zinc surfaces with a cool sky and teal presence orb',
   },
   {
     id: 'copper',
-    name: 'Copper Studio',
+    name: 'Nocturne Warm',
     swatch: '#e5a95e',
-    desc: 'Deep carbon and stone, warm amber-copper highlight',
+    desc: 'Deep carbon surfaces with a restrained warm amber presence orb',
   },
 ];
 

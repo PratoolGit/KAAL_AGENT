@@ -31,7 +31,7 @@ export interface ViewProps {
   notify: (message: string, tone?: 'success' | 'error') => void;
   navigate: (key: NavKey) => void;
   openConversation: (conversationId: string) => void;
-  startChatWithPrompt: (prompt: string) => void;
+  startChatWithPrompt: (prompt: string, options?: { autoSend?: boolean; mode?: 'ask' | 'plan' | 'execute' | 'autonomous' }) => void;
   openWizard: () => void;
   themeConcept: ThemeConcept;
   setThemeConcept: (concept: ThemeConcept) => void;
@@ -41,6 +41,8 @@ export interface ViewProps {
   decideApproval: (id: string, decision: 'approve' | 'deny') => Promise<void>;
   initialConversationId: string | null;
   initialChatPrompt: string | null;
+  initialChatMode: 'ask' | 'plan' | 'execute' | 'autonomous' | null;
+  initialAutoSend: boolean;
   clearChatIntent: () => void;
 }
 
@@ -89,9 +91,30 @@ export default function App() {
   const [recentActivity, setRecentActivity] = useState<ActivityRow[]>([]);
   const [initialConversationId, setInitialConversationId] = useState<string | null>(null);
   const [initialChatPrompt, setInitialChatPrompt] = useState<string | null>(null);
+  const [initialChatMode, setInitialChatMode] = useState<'ask' | 'plan' | 'execute' | 'autonomous' | null>(null);
+  const [initialAutoSend, setInitialAutoSend] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('kaal.sidebar.collapsed') === '1';
+    } catch {
+      return false;
+    }
+  });
   const [themeConcept, setThemeConceptState] = useState<ThemeConcept>(loadThemeConcept);
   const [themeMode, setThemeModeState] = useState<ThemeMode>(loadThemeMode);
   const autoOpenedWizard = useRef(false);
+
+  const toggleSidebar = useCallback(() => {
+    setSidebarCollapsed((cur) => {
+      const next = !cur;
+      try {
+        localStorage.setItem('kaal.sidebar.collapsed', next ? '1' : '0');
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+  }, []);
 
   const setThemeConcept = useCallback(
     (concept: ThemeConcept) => {
@@ -196,19 +219,22 @@ export default function App() {
     void refreshApprovals();
   }, [drawerOpen, boot, refreshApprovals]);
 
-  // Global Ctrl+K / Cmd+K shortcut for the command palette.
+  // Global shortcuts: Ctrl/Cmd+K for command palette, Ctrl/Cmd+B for sidebar.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault();
         setPaletteOpen((open) => !open);
+      } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'b') {
+        event.preventDefault();
+        toggleSidebar();
       } else if (event.key === 'Escape' && drawerOpen) {
         setDrawerOpen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [drawerOpen]);
+  }, [drawerOpen, toggleSidebar]);
 
   const navigate = useCallback((key: NavKey) => {
     setView(key);
@@ -218,20 +244,32 @@ export default function App() {
   const openConversation = useCallback((conversationId: string) => {
     setInitialConversationId(conversationId);
     setInitialChatPrompt(null);
+    setInitialChatMode(null);
+    setInitialAutoSend(false);
     setView('chat');
     setMobileNavOpen(false);
   }, []);
 
-  const startChatWithPrompt = useCallback((prompt: string) => {
-    setInitialChatPrompt(prompt);
-    setInitialConversationId(null);
-    setView('chat');
-    setMobileNavOpen(false);
-  }, []);
+  const startChatWithPrompt = useCallback(
+    (
+      prompt: string,
+      options?: { autoSend?: boolean; mode?: 'ask' | 'plan' | 'execute' | 'autonomous' },
+    ) => {
+      setInitialChatPrompt(prompt);
+      setInitialConversationId(null);
+      setInitialChatMode(options?.mode ?? null);
+      setInitialAutoSend(Boolean(options?.autoSend));
+      setView('chat');
+      setMobileNavOpen(false);
+    },
+    [],
+  );
 
   const clearChatIntent = useCallback(() => {
     setInitialConversationId(null);
     setInitialChatPrompt(null);
+    setInitialChatMode(null);
+    setInitialAutoSend(false);
   }, []);
 
   const commandItems = useMemo<CommandItem[]>(() => {
@@ -352,11 +390,13 @@ export default function App() {
     decideApproval,
     initialConversationId,
     initialChatPrompt,
+    initialChatMode,
+    initialAutoSend,
     clearChatIntent,
   };
 
   return (
-    <div className="app">
+    <div className={`app ${sidebarCollapsed ? 'sidebar-collapsed' : ''}`}>
       {mobileNavOpen && (
         <div className="sidebar-backdrop" onClick={() => setMobileNavOpen(false)} role="presentation" />
       )}
@@ -367,6 +407,16 @@ export default function App() {
             <div className="brand-title">KAAL</div>
             <div className="brand-sub">Personal OS</div>
           </div>
+          {!sidebarCollapsed && (
+            <button
+              className="icon-btn sidebar-toggle"
+              onClick={toggleSidebar}
+              aria-label="Collapse sidebar"
+              title="Collapse sidebar (Ctrl+B)"
+            >
+              <Icon name="panelLeft" size={14} />
+            </button>
+          )}
         </div>
 
         <nav className="nav" aria-label="Main navigation">
@@ -379,8 +429,9 @@ export default function App() {
                   className={`nav-item ${view === item.key ? 'active' : ''}`}
                   onClick={() => navigate(item.key)}
                   aria-current={view === item.key ? 'page' : undefined}
+                  title={sidebarCollapsed ? item.label : undefined}
                 >
-                  <Icon name={item.icon} />
+                  <Icon name={item.icon} size={15} />
                   <span className="nav-label">{item.label}</span>
                   {item.key === 'tasks' && approvals.length > 0 && (
                     <span className="nav-badge warn">{approvals.length}</span>
@@ -411,11 +462,11 @@ export default function App() {
             </div>
             <div className="status-row">
               <span className={`dot ${boot.snapshot.schedulerRunning ? '' : 'warn'}`} />
-              Automations
+              Scheduler
               <strong>{boot.snapshot.schedulerRunning ? 'live' : 'paused'}</strong>
             </div>
           </div>
-          <div className="status-row small dim" style={{ padding: '0 6px' }}>
+          <div className="status-row small dim" style={{ padding: '0 8px' }}>
             v{boot.snapshot.version} · {boot.snapshot.platform}
           </div>
         </div>
@@ -423,7 +474,7 @@ export default function App() {
 
       <main className="main">
         <header className="topbar">
-          <div className="row" style={{ gap: 10 }}>
+          <div className="row" style={{ gap: 8 }}>
             <button
               className="icon-btn mobile-menu-btn"
               aria-label="Open navigation"
@@ -431,9 +482,19 @@ export default function App() {
             >
               <Icon name="menu" size={16} />
             </button>
-            <div>
-              <div className="page-title">{current.title}</div>
-              <div className="page-sub">{current.sub}</div>
+            {sidebarCollapsed && (
+              <button
+                className="icon-btn"
+                aria-label="Expand sidebar"
+                title="Expand sidebar (Ctrl+B)"
+                onClick={toggleSidebar}
+              >
+                <Icon name="panelLeft" size={15} />
+              </button>
+            )}
+            <div className="row" style={{ gap: 8 }}>
+              <span className="page-title">{current.title}</span>
+              <span className="dim small" style={{ display: 'none' }}>{activeModel}</span>
             </div>
           </div>
           <div className="topbar-actions">
@@ -446,10 +507,6 @@ export default function App() {
               <span className="cmdk-label-text">Search or command…</span>
               <kbd className="kbd">Ctrl K</kbd>
             </button>
-            <Badge tone="violet">{activeModel}</Badge>
-            <Badge tone={providerCount ? 'green' : 'amber'}>
-              {providerCount ? 'AI ready' : 'no provider'}
-            </Badge>
             <button
               className="icon-btn topbar-bell"
               onClick={() => setDrawerOpen(true)}
@@ -467,12 +524,24 @@ export default function App() {
             >
               <Icon name={themeMode === 'dark' ? 'sun' : 'moon'} size={15} />
             </button>
-            <button className="btn small" onClick={() => setWizard(true)}>
-              <Icon name="sparkles" size={14} /> Setup
-            </button>
-            <button className="btn small" onClick={() => void refresh()} aria-label="Refresh">
+            <button
+              className="icon-btn"
+              onClick={() => void refresh()}
+              aria-label="Refresh"
+              title="Refresh data"
+            >
               <Icon name="refresh" size={14} />
             </button>
+            <button
+              className="btn small"
+              onClick={() => setWizard(true)}
+            >
+              Setup
+            </button>
+            <span className="badge" title={`Model: ${activeModel}`}>
+              <span className={`dot ${providerCount ? '' : 'warn'}`} />
+              {providerCount ? 'Online' : 'Setup'}
+            </span>
           </div>
         </header>
 

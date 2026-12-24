@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../api';
 import type { ViewProps } from '../App';
 import { Badge, Panel } from '../components/ui';
+import { KaalOrb } from '../components/KaalOrb';
 import { Icon } from '../icons';
 import {
   SystemRecognizer,
@@ -394,8 +395,6 @@ export function LiveView({ boot, notify, refresh }: ViewProps) {
     );
   };
 
-  const orbClass =
-    phase === 'listening' ? 'orb listening' : phase === 'speaking' ? 'orb speaking' : 'orb';
   const engine = activeEngine ?? resolveEngine();
   const canListen = Boolean(
     caps?.recognition || status?.capabilities.local.available || status?.openaiKey,
@@ -408,12 +407,14 @@ export function LiveView({ boot, notify, refresh }: ViewProps) {
     <div className="live-wrap">
       <div className="stack" style={{ minHeight: 0 }}>
         <div className="orb-stage">
-          <div className={orbClass} />
+          <KaalOrb size={184} phase={phase} level={level} />
           <div className="level" aria-hidden="true">
-            {Array.from({ length: 28 }).map((_, index) => {
-              const wave = Math.abs(Math.sin(index * 0.55));
-              const height = phase === 'listening' ? 3 + wave * level * 190 : 3;
-              return <span key={index} style={{ height: Math.max(3, Math.min(46, height)) }} />;
+            {Array.from({ length: 40 }).map((_, index) => {
+              const centerDist = Math.abs(index - 19.5) / 20;
+              const envelope = 1 - centerDist * 0.65;
+              const wave = 0.45 + 0.55 * Math.abs(Math.sin(index * 0.62));
+              const activeH = phase === 'listening' ? 4 + wave * envelope * level * 210 : phase === 'speaking' ? 6 + wave * envelope * 22 : phase === 'thinking' ? 5 + wave * envelope * 10 : 3;
+              return <span key={index} style={{ height: Math.max(3, Math.min(44, activeH)) }} />;
             })}
           </div>
           <div style={{ position: 'absolute', top: 16, left: 18 }}>

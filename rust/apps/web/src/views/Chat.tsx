@@ -37,14 +37,16 @@ export function ChatView({
   decideApproval,
   initialConversationId,
   initialChatPrompt,
+  initialChatMode,
+  initialAutoSend,
   clearChatIntent,
 }: ViewProps) {
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [convSearch, setConvSearch] = useState('');
   const [activeId, setActiveId] = useState<string | null>(initialConversationId);
   const [messages, setMessages] = useState<Message[]>([]);
-  const [draft, setDraft] = useState(initialChatPrompt ?? '');
-  const [mode, setMode] = useState(boot.settings.agentMode);
+  const [draft, setDraft] = useState(initialAutoSend ? '' : (initialChatPrompt ?? ''));
+  const [mode, setMode] = useState(initialChatMode ?? boot.settings.agentMode);
   const [model, setModel] = useState<string>(boot.settings.defaultModel ?? 'auto');
   const [agent, setAgent] = useState<string>('assistant');
   const [agents, setAgents] = useState<AgentRoleRow[]>([]);
@@ -56,6 +58,7 @@ export function ChatView({
   const speaker = useRef(new SystemSpeaker());
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const fileInput = useRef<HTMLInputElement | null>(null);
+  const didAutoSend = useRef(false);
 
   const dictation = useDictation({
     deviceId: boot.settings.voice.inputDevice,
@@ -107,8 +110,15 @@ export function ChatView({
         } else if (initialChatPrompt !== null) {
           setActiveId(null);
           setMessages([]);
-          setDraft(initialChatPrompt);
-          clearChatIntent();
+          if (initialAutoSend && initialChatPrompt.trim() && !didAutoSend.current) {
+            didAutoSend.current = true;
+            const textToSend = initialChatPrompt.trim();
+            clearChatIntent();
+            void send(textToSend);
+          } else {
+            setDraft(initialChatPrompt);
+            clearChatIntent();
+          }
         } else if (!activeId && list.length > 0) {
           setActiveId(list[0]!.id);
         }
@@ -394,8 +404,8 @@ export function ChatView({
 
       <div className="chat-main">
         {messages.length > 0 && (
-          <div className="row between" style={{ padding: '8px 22px 0', gap: 8 }}>
-            <span className="hint truncate">
+          <div className="chat-topbar">
+            <span className="muted small truncate">
               {conversations.find((c) => c.id === activeId)?.title ?? 'Conversation'}
             </span>
             <button
@@ -485,9 +495,10 @@ export function ChatView({
               <div style={{ minWidth: 220, maxWidth: 'min(760px, 100%)' }}>
                 <div className="bubble">
                   {pending.reasoning && (
-                    <div className="dim small" style={{ marginBottom: 8 }}>
-                      {pending.reasoning}
-                    </div>
+                    <details className="reasoning-disclosure">
+                      <summary>Thinking…</summary>
+                      <div style={{ marginTop: 6 }}>{pending.reasoning}</div>
+                    </details>
                   )}
                   {pending.text ? (
                     <Markdown content={pending.text} />
@@ -598,9 +609,10 @@ export function ChatView({
               <button
                 className="icon-btn"
                 aria-label="Attach a text file"
+                title="Attach file"
                 onClick={() => fileInput.current?.click()}
               >
-                <Icon name="upload" size={14} />
+                <Icon name="paperclip" size={14} />
               </button>
               <button
                 className={`icon-btn ${dictation.listening ? 'recording' : ''}`}

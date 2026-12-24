@@ -30,7 +30,7 @@ export function Panel({
     <section className={`panel ${tight ? 'tight' : ''} ${className}`}>
       {(title || actions) && (
         <header className="panel-head">
-          <div>
+          <div style={{ minWidth: 0 }}>
             {title && <div className="panel-title">{title}</div>}
             {subtitle && <div className="panel-sub">{subtitle}</div>}
           </div>
@@ -46,9 +46,43 @@ export function Panel({
 export function Stat({ value, label, hint }: { value: ReactNode; label: string; hint?: string }) {
   return (
     <div className="stat">
-      <div className="stat-value">{value}</div>
       <div className="stat-label">{label}</div>
+      <div className="stat-value">{value}</div>
       {hint && <div className="stat-hint">{hint}</div>}
+    </div>
+  );
+}
+
+export function Skeleton({
+  width = '100%',
+  height = 14,
+  radius = 6,
+}: {
+  width?: number | string;
+  height?: number | string;
+  radius?: number;
+}) {
+  return (
+    <div
+      className="skeleton"
+      style={{ width, height, borderRadius: radius }}
+      aria-hidden="true"
+    />
+  );
+}
+
+export function SkeletonRows({ count = 3 }: { count?: number }) {
+  return (
+    <div className="stack" style={{ gap: 10 }} aria-label="Loading">
+      {Array.from({ length: count }).map((_, i) => (
+        <div key={i} className="row" style={{ gap: 12 }}>
+          <Skeleton width={28} height={28} radius={8} />
+          <div className="grow stack" style={{ gap: 6 }}>
+            <Skeleton width={i % 2 === 0 ? '62%' : '48%'} height={12} />
+            <Skeleton width="34%" height={10} />
+          </div>
+        </div>
+      ))}
     </div>
   );
 }
@@ -66,7 +100,9 @@ export function Empty({
 }) {
   return (
     <div className="empty">
-      <Icon name={icon} size={22} />
+      <div className="empty-icon">
+        <Icon name={icon} size={18} />
+      </div>
       <strong>{title}</strong>
       {children && <p>{children}</p>}
       {action}
@@ -190,26 +226,20 @@ export class ErrorBoundary extends Component<{ children: ReactNode }, ErrorBound
   render() {
     if (this.state.error) {
       return (
-        <section className="panel" style={{ maxWidth: 560, margin: '36px auto' }}>
+        <section className="panel" style={{ maxWidth: 520, margin: '48px auto' }}>
           <div className="stack">
             <div className="row" style={{ gap: 10 }}>
-              <Icon name="alert" size={20} />
+              <Icon name="alert" size={18} />
               <div className="panel-title">Something went wrong in this view</div>
             </div>
             <p className="muted small" style={{ margin: 0 }}>
               {this.state.error.message || 'An unexpected rendering error occurred.'}
             </p>
             <div className="row end">
-              <button
-                className="btn"
-                onClick={() => this.setState({ error: null })}
-              >
+              <button className="btn" onClick={() => this.setState({ error: null })}>
                 Try again
               </button>
-              <button
-                className="btn primary"
-                onClick={() => window.location.reload()}
-              >
+              <button className="btn primary" onClick={() => window.location.reload()}>
                 Reload KAAL
               </button>
             </div>

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from '../api';
 import type { TaskRow, TaskStep } from '../types';
 import type { ViewProps } from '../App';
-import { Badge, Empty, Panel, formatTime, riskTone } from '../components/ui';
+import { Badge, Empty, Panel, SkeletonRows, formatTime, riskTone } from '../components/ui';
 import { Icon } from '../icons';
 
 type Tone = 'green' | 'red' | 'cyan' | 'amber';
@@ -129,7 +129,7 @@ export function TasksView({ notify, approvals, decideApproval, startChatWithProm
       <div className="grid cols-2" style={{ alignItems: 'start' }}>
         <Panel title="Task history" subtitle="Every agent run is persisted with its steps" tight>
           {loading ? (
-            <div className="hint">Loading…</div>
+            <SkeletonRows count={4} />
           ) : visible.length === 0 ? (
             <Empty title="No matching tasks" icon="tasks">
               Run KAAL in Execute mode from Chat and the full plan, tool calls and verification

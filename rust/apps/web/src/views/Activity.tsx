@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { api } from '../api';
 import type { ActivityRow, AuditRow } from '../types';
 import type { ViewProps } from '../App';
-import { Badge, Empty, Panel, formatTime } from '../components/ui';
+import { Badge, Empty, Panel, SkeletonRows, formatTime } from '../components/ui';
 import { Icon } from '../icons';
 
 export function ActivityView({ notify }: ViewProps) {
@@ -51,7 +51,11 @@ export function ActivityView({ notify }: ViewProps) {
   }, [audit, query, failuresOnly]);
 
   if (loading) {
-    return <div className="hint">Loading activity…</div>;
+    return (
+      <Panel title="Activity Center" subtitle="Loading recent executions and audit trail…">
+        <SkeletonRows count={5} />
+      </Panel>
+    );
   }
 
   return (
