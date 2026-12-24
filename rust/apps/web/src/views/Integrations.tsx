@@ -82,13 +82,18 @@ export function IntegrationsView({ notify, refresh }: ViewProps) {
     void load().catch((error: Error) => notify(error.message, 'error'));
   }, [load, notify]);
 
-  // While a sign-in window is open, watch the list until the provider appears.
+  const [search, setSearch] = useState('');
+
+  // While a sign-in window is open, poll the backend directly so we never read stale state.
   useEffect(() => {
     if (!pendingKind) return;
     const timer = window.setInterval(() => {
-      void load()
-        .then(async () => {
-          const row = configured.find((item) => item.kind === pendingKind);
+      void api
+        .get<CatalogLoad>('/integrations')
+        .then(async (data) => {
+          setCatalog(data.catalog);
+          setConfigured(data.configured);
+          const row = data.configured.find((item) => item.kind === pendingKind);
           if (!row) return;
           setPendingKind(null);
           popup.current?.close();
@@ -103,7 +108,7 @@ export function IntegrationsView({ notify, refresh }: ViewProps) {
         .catch(() => undefined);
     }, 1500);
     return () => window.clearInterval(timer);
-  }, [pendingKind, configured, load, notify, refresh]);
+  }, [pendingKind, notify, refresh]);
 
   const open = (entry: IntegrationCatalogRow, existing?: IntegrationRow) => {
     setTarget(entry);
@@ -226,7 +231,15 @@ export function IntegrationsView({ notify, refresh }: ViewProps) {
   const catalogEntry = (kind: string) => catalog.find((entry) => entry.kind === kind);
   const supportsOAuth = target ? oauthKinds.has(target.kind) : false;
 
-  const visibleCatalog = catalog.filter((entry) => !GOOGLE_KINDS.has(entry.kind));
+  const q = search.trim().toLowerCase();
+  const visibleCatalog = catalog.filter(
+    (entry) =>
+      !GOOGLE_KINDS.has(entry.kind) &&
+      (!q ||
+        entry.name.toLowerCase().includes(q) ||
+        entry.description.toLowerCase().includes(q) ||
+        entry.auth.toLowerCase().includes(q)),
+  );
   const visibleConfigured = configured.filter((row) => !GOOGLE_KINDS.has(row.kind));
 
   return (
@@ -331,6 +344,16 @@ export function IntegrationsView({ notify, refresh }: ViewProps) {
       <Panel
         title="Catalog"
         subtitle="Each connection is verified against the provider's own endpoint"
+        actions={
+          <input
+            className="input"
+            style={{ width: 220, height: 30, fontSize: 12 }}
+            placeholder="Search integrations…"
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            aria-label="Search integrations"
+          />
+        }
         tight
       >
         {visibleCatalog.length === 0 ? (

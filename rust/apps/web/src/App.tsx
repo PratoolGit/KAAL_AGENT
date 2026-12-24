@@ -1,9 +1,18 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, hasToken } from './api';
-import type { Bootstrap, NavKey } from './types';
+import type { ActivityRow, ApprovalRow, Bootstrap, NavKey } from './types';
 import { Icon } from './icons';
-import { Badge, Spinner } from './components/ui';
+import { Badge, ErrorBoundary, Spinner, formatTime, riskTone } from './components/ui';
 import { Wizard } from './components/Wizard';
+import { CommandPalette, type CommandItem } from './components/CommandPalette';
+import {
+  THEME_CONCEPTS,
+  applyTheme,
+  loadThemeConcept,
+  loadThemeMode,
+  type ThemeConcept,
+  type ThemeMode,
+} from './theme';
 import { HomeView } from './views/Home';
 import { ChatView } from './views/Chat';
 import { LiveView } from './views/Live';
@@ -21,21 +30,44 @@ export interface ViewProps {
   refresh: () => Promise<void>;
   notify: (message: string, tone?: 'success' | 'error') => void;
   navigate: (key: NavKey) => void;
+  openConversation: (conversationId: string) => void;
+  startChatWithPrompt: (prompt: string) => void;
+  openWizard: () => void;
+  themeConcept: ThemeConcept;
+  setThemeConcept: (concept: ThemeConcept) => void;
+  themeMode: ThemeMode;
+  setThemeMode: (mode: ThemeMode) => void;
+  approvals: ApprovalRow[];
+  decideApproval: (id: string, decision: 'approve' | 'deny') => Promise<void>;
+  initialConversationId: string | null;
+  initialChatPrompt: string | null;
+  clearChatIntent: () => void;
 }
 
-const NAV: { key: NavKey; label: string; icon: string; title: string; sub: string }[] = [
-  { key: 'home', label: 'Home', icon: 'home', title: 'Home', sub: 'Your assistant at a glance' },
-  { key: 'chat', label: 'Chat', icon: 'chat', title: 'Chat', sub: 'Reasoning, tools and streaming answers' },
-  { key: 'live', label: 'Live Talk', icon: 'live', title: 'Live Talk', sub: 'Hands-free voice conversation' },
-  { key: 'tasks', label: 'Tasks', icon: 'tasks', title: 'Tasks', sub: 'Every agent run with its steps' },
-  { key: 'agents', label: 'Agents', icon: 'agents', title: 'Agents', sub: 'Autonomy, tools and permissions' },
-  { key: 'memory', label: 'Memory', icon: 'memory', title: 'Memory', sub: 'What KAAL remembers about you' },
-  { key: 'integrations', label: 'Integrations', icon: 'integrations', title: 'Integrations', sub: 'Connect the services you already use' },
-  { key: 'mcp', label: 'MCP', icon: 'mcp', title: 'MCP', sub: 'Model Context Protocol servers' },
-  { key: 'automations', label: 'Automations', icon: 'automations', title: 'Automations', sub: 'Scheduled and event-driven work' },
-  { key: 'activity', label: 'Activity Center', icon: 'activity', title: 'Activity Center', sub: 'Agent actions, task outcomes and security history' },
-  { key: 'settings', label: 'Settings', icon: 'settings', title: 'Settings', sub: 'Providers, voice, sync and updates' },
+interface NavEntry {
+  key: NavKey;
+  label: string;
+  icon: string;
+  title: string;
+  sub: string;
+  group: 'Core' | 'Workspace' | 'System';
+}
+
+const NAV: NavEntry[] = [
+  { key: 'home', label: 'Home', icon: 'home', title: 'Home', sub: 'Your assistant at a glance', group: 'Core' },
+  { key: 'chat', label: 'Chat', icon: 'chat', title: 'Chat', sub: 'Reasoning, tools and streaming answers', group: 'Core' },
+  { key: 'live', label: 'Live Talk', icon: 'live', title: 'Live Talk', sub: 'Hands-free voice conversation', group: 'Core' },
+  { key: 'tasks', label: 'Tasks', icon: 'tasks', title: 'Tasks', sub: 'Every agent run with its steps and approvals', group: 'Workspace' },
+  { key: 'agents', label: 'Agents', icon: 'agents', title: 'Agents', sub: 'Autonomy, specialized roles and permissions', group: 'Workspace' },
+  { key: 'memory', label: 'Memory', icon: 'memory', title: 'Memory', sub: 'What KAAL remembers about you', group: 'Workspace' },
+  { key: 'integrations', label: 'Integrations', icon: 'integrations', title: 'Integrations', sub: 'Connect the services you already use', group: 'Workspace' },
+  { key: 'mcp', label: 'MCP', icon: 'mcp', title: 'MCP', sub: 'Model Context Protocol servers', group: 'Workspace' },
+  { key: 'automations', label: 'Automations', icon: 'automations', title: 'Automations', sub: 'Scheduled and event-driven work', group: 'Workspace' },
+  { key: 'activity', label: 'Activity Center', icon: 'activity', title: 'Activity Center', sub: 'Agent actions, task outcomes and security history', group: 'System' },
+  { key: 'settings', label: 'Settings', icon: 'settings', title: 'Settings', sub: 'Appearance, providers, voice, sync and updates', group: 'System' },
 ];
+
+const NAV_GROUPS: ('Core' | 'Workspace' | 'System')[] = ['Core', 'Workspace', 'System'];
 
 interface Toast {
   id: number;
@@ -50,6 +82,36 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [wizard, setWizard] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [approvals, setApprovals] = useState<ApprovalRow[]>([]);
+  const [recentActivity, setRecentActivity] = useState<ActivityRow[]>([]);
+  const [initialConversationId, setInitialConversationId] = useState<string | null>(null);
+  const [initialChatPrompt, setInitialChatPrompt] = useState<string | null>(null);
+  const [themeConcept, setThemeConceptState] = useState<ThemeConcept>(loadThemeConcept);
+  const [themeMode, setThemeModeState] = useState<ThemeMode>(loadThemeMode);
+  const autoOpenedWizard = useRef(false);
+
+  const setThemeConcept = useCallback(
+    (concept: ThemeConcept) => {
+      setThemeConceptState(concept);
+      applyTheme(concept, themeMode);
+    },
+    [themeMode],
+  );
+
+  const setThemeMode = useCallback(
+    (mode: ThemeMode) => {
+      setThemeModeState(mode);
+      applyTheme(themeConcept, mode);
+    },
+    [themeConcept],
+  );
+
+  useEffect(() => {
+    applyTheme(themeConcept, themeMode);
+  }, [themeConcept, themeMode]);
 
   const notify = useCallback((message: string, tone: 'success' | 'error' = 'success') => {
     const id = Date.now() + Math.random();
@@ -59,10 +121,34 @@ export default function App() {
     }, 4200);
   }, []);
 
+  const refreshApprovals = useCallback(async () => {
+    if (!hasToken()) return;
+    try {
+      const data = await api.get<{ approvals: ApprovalRow[] }>('/approvals');
+      setApprovals(data.approvals);
+    } catch {
+      /* ignore background poll failure */
+    }
+  }, []);
+
   const refresh = useCallback(async () => {
     const data = await api.get<Bootstrap>('/bootstrap');
     setBoot(data);
-  }, []);
+    void refreshApprovals();
+  }, [refreshApprovals]);
+
+  const decideApproval = useCallback(
+    async (id: string, decision: 'approve' | 'deny') => {
+      try {
+        await api.post(`/approvals/${id}`, { decision });
+        notify(decision === 'approve' ? 'Action approved' : 'Action denied');
+        await refreshApprovals();
+      } catch (failure) {
+        notify((failure as Error).message, 'error');
+      }
+    },
+    [notify, refreshApprovals],
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -76,6 +162,11 @@ export default function App() {
         if (cancelled) return;
         setBoot(data);
         setError(null);
+        if (!data.settings.onboardingComplete && !autoOpenedWizard.current) {
+          autoOpenedWizard.current = true;
+          setWizard(true);
+        }
+        void refreshApprovals();
       })
       .catch((failure: Error) => {
         if (!cancelled) setError(failure.message);
@@ -86,7 +177,115 @@ export default function App() {
     return () => {
       cancelled = true;
     };
+  }, [refreshApprovals]);
+
+  // Lightweight approval polling while the app is open.
+  useEffect(() => {
+    if (!boot) return;
+    const timer = window.setInterval(() => void refreshApprovals(), 15000);
+    return () => window.clearInterval(timer);
+  }, [boot, refreshApprovals]);
+
+  // Fetch recent activity when the notifications drawer opens.
+  useEffect(() => {
+    if (!drawerOpen || !boot) return;
+    void api
+      .get<{ executions: ActivityRow[] }>('/activity?limit=12')
+      .then((data) => setRecentActivity(data.executions))
+      .catch(() => setRecentActivity([]));
+    void refreshApprovals();
+  }, [drawerOpen, boot, refreshApprovals]);
+
+  // Global Ctrl+K / Cmd+K shortcut for the command palette.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        setPaletteOpen((open) => !open);
+      } else if (event.key === 'Escape' && drawerOpen) {
+        setDrawerOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [drawerOpen]);
+
+  const navigate = useCallback((key: NavKey) => {
+    setView(key);
+    setMobileNavOpen(false);
   }, []);
+
+  const openConversation = useCallback((conversationId: string) => {
+    setInitialConversationId(conversationId);
+    setInitialChatPrompt(null);
+    setView('chat');
+    setMobileNavOpen(false);
+  }, []);
+
+  const startChatWithPrompt = useCallback((prompt: string) => {
+    setInitialChatPrompt(prompt);
+    setInitialConversationId(null);
+    setView('chat');
+    setMobileNavOpen(false);
+  }, []);
+
+  const clearChatIntent = useCallback(() => {
+    setInitialConversationId(null);
+    setInitialChatPrompt(null);
+  }, []);
+
+  const commandItems = useMemo<CommandItem[]>(() => {
+    const navCmds: CommandItem[] = NAV.map((item) => ({
+      id: `nav-${item.key}`,
+      label: item.label,
+      group: item.group,
+      hint: item.sub,
+      icon: item.icon,
+      run: () => navigate(item.key),
+    }));
+    const actions: CommandItem[] = [
+      {
+        id: 'action-new-chat',
+        label: 'New chat',
+        group: 'Actions',
+        hint: 'Start a fresh conversation with KAAL',
+        icon: 'plus',
+        run: () => startChatWithPrompt(''),
+      },
+      {
+        id: 'action-wizard',
+        label: 'Run setup wizard',
+        group: 'Actions',
+        hint: 'Configure provider, voice and autonomy',
+        icon: 'sparkles',
+        run: () => setWizard(true),
+      },
+      {
+        id: 'action-approvals',
+        label: 'Open notifications & approvals',
+        group: 'Actions',
+        hint: `${approvals.length} pending`,
+        icon: 'bell',
+        run: () => setDrawerOpen(true),
+      },
+      {
+        id: 'action-mode-toggle',
+        label: `Switch to ${themeMode === 'dark' ? 'Light' : 'Dark'} mode`,
+        group: 'Appearance',
+        icon: themeMode === 'dark' ? 'sun' : 'moon',
+        run: () => setThemeMode(themeMode === 'dark' ? 'light' : 'dark'),
+      },
+      ...THEME_CONCEPTS.map((c) => ({
+        id: `theme-${c.id}`,
+        label: `Theme: ${c.name}`,
+        group: 'Appearance',
+        hint: c.desc,
+        icon: 'sparkles',
+        run: () => setThemeConcept(c.id),
+      })),
+    ];
+    return [...actions, ...navCmds];
+  }, [approvals.length, navigate, setThemeConcept, setThemeMode, startChatWithPrompt, themeMode]);
 
   if (!hasToken()) {
     return (
@@ -137,10 +336,31 @@ export default function App() {
   const activeModel =
     boot.settings.defaultModel ?? boot.models.find((model) => model.enabled)?.id ?? 'auto';
   const providerCount = boot.providers.length;
+  const viewProps: ViewProps = {
+    boot,
+    refresh,
+    notify,
+    navigate,
+    openConversation,
+    startChatWithPrompt,
+    openWizard: () => setWizard(true),
+    themeConcept,
+    setThemeConcept,
+    themeMode,
+    setThemeMode,
+    approvals,
+    decideApproval,
+    initialConversationId,
+    initialChatPrompt,
+    clearChatIntent,
+  };
 
   return (
     <div className="app">
-      <aside className="sidebar">
+      {mobileNavOpen && (
+        <div className="sidebar-backdrop" onClick={() => setMobileNavOpen(false)} role="presentation" />
+      )}
+      <aside className={`sidebar ${mobileNavOpen ? 'open' : ''}`}>
         <div className="brand">
           <div className="brand-mark">K</div>
           <div className="brand-text">
@@ -150,22 +370,30 @@ export default function App() {
         </div>
 
         <nav className="nav" aria-label="Main navigation">
-          {NAV.map((item) => (
-            <button
-              key={item.key}
-              className={`nav-item ${view === item.key ? 'active' : ''}`}
-              onClick={() => setView(item.key)}
-              aria-current={view === item.key ? 'page' : undefined}
-            >
-              <Icon name={item.icon} />
-              <span className="nav-label">{item.label}</span>
-              {item.key === 'mcp' && boot.snapshot.mcpServers > 0 && (
-                <span className="nav-badge">{boot.snapshot.mcpServers}</span>
-              )}
-              {item.key === 'automations' && boot.snapshot.automations > 0 && (
-                <span className="nav-badge">{boot.snapshot.automations}</span>
-              )}
-            </button>
+          {NAV_GROUPS.map((group) => (
+            <div className="nav-section" key={group}>
+              <div className="nav-section-label">{group}</div>
+              {NAV.filter((item) => item.group === group).map((item) => (
+                <button
+                  key={item.key}
+                  className={`nav-item ${view === item.key ? 'active' : ''}`}
+                  onClick={() => navigate(item.key)}
+                  aria-current={view === item.key ? 'page' : undefined}
+                >
+                  <Icon name={item.icon} />
+                  <span className="nav-label">{item.label}</span>
+                  {item.key === 'tasks' && approvals.length > 0 && (
+                    <span className="nav-badge warn">{approvals.length}</span>
+                  )}
+                  {item.key === 'mcp' && boot.snapshot.mcpServers > 0 && (
+                    <span className="nav-badge">{boot.snapshot.mcpServers}</span>
+                  )}
+                  {item.key === 'automations' && boot.snapshot.automations > 0 && (
+                    <span className="nav-badge">{boot.snapshot.automations}</span>
+                  )}
+                </button>
+              ))}
+            </div>
           ))}
         </nav>
 
@@ -195,21 +423,55 @@ export default function App() {
 
       <main className="main">
         <header className="topbar">
-          <div>
-            <div className="page-title">{current.title}</div>
-            <div className="page-sub">{current.sub}</div>
+          <div className="row" style={{ gap: 10 }}>
+            <button
+              className="icon-btn mobile-menu-btn"
+              aria-label="Open navigation"
+              onClick={() => setMobileNavOpen(true)}
+            >
+              <Icon name="menu" size={16} />
+            </button>
+            <div>
+              <div className="page-title">{current.title}</div>
+              <div className="page-sub">{current.sub}</div>
+            </div>
           </div>
           <div className="topbar-actions">
+            <button
+              className="cmdk-trigger"
+              onClick={() => setPaletteOpen(true)}
+              aria-label="Open command palette"
+            >
+              <Icon name="search" size={13} />
+              <span className="cmdk-label-text">Search or command…</span>
+              <kbd className="kbd">Ctrl K</kbd>
+            </button>
             <Badge tone="violet">{activeModel}</Badge>
             <Badge tone={providerCount ? 'green' : 'amber'}>
               {providerCount ? 'AI ready' : 'no provider'}
             </Badge>
-            <Badge tone="cyan">autonomy {boot.settings.autonomyLevel}/3</Badge>
+            <button
+              className="icon-btn topbar-bell"
+              onClick={() => setDrawerOpen(true)}
+              aria-label="Notifications and approvals"
+              title="Notifications and approvals"
+            >
+              <Icon name="bell" size={15} />
+              {approvals.length > 0 && <span className="bell-count">{approvals.length}</span>}
+            </button>
+            <button
+              className="icon-btn"
+              onClick={() => setThemeMode(themeMode === 'dark' ? 'light' : 'dark')}
+              aria-label={`Switch to ${themeMode === 'dark' ? 'light' : 'dark'} mode`}
+              title={`Switch to ${themeMode === 'dark' ? 'light' : 'dark'} mode`}
+            >
+              <Icon name={themeMode === 'dark' ? 'sun' : 'moon'} size={15} />
+            </button>
             <button className="btn small" onClick={() => setWizard(true)}>
               <Icon name="sparkles" size={14} /> Setup
             </button>
-            <button className="btn small" onClick={() => void refresh()}>
-              <Icon name="refresh" size={14} /> Refresh
+            <button className="btn small" onClick={() => void refresh()} aria-label="Refresh">
+              <Icon name="refresh" size={14} />
             </button>
           </div>
         </header>
@@ -218,39 +480,19 @@ export default function App() {
           key={view}
           className={`content page-enter ${view === 'chat' || view === 'live' ? 'flush' : ''}`}
         >
-          {view === 'home' && (
-            <HomeView boot={boot} refresh={refresh} notify={notify} navigate={setView} />
-          )}
-          {view === 'chat' && (
-            <ChatView boot={boot} refresh={refresh} notify={notify} navigate={setView} />
-          )}
-          {view === 'live' && (
-            <LiveView boot={boot} refresh={refresh} notify={notify} navigate={setView} />
-          )}
-          {view === 'tasks' && (
-            <TasksView boot={boot} refresh={refresh} notify={notify} navigate={setView} />
-          )}
-          {view === 'agents' && (
-            <AgentsView boot={boot} refresh={refresh} notify={notify} navigate={setView} />
-          )}
-          {view === 'memory' && (
-            <MemoryView boot={boot} refresh={refresh} notify={notify} navigate={setView} />
-          )}
-          {view === 'integrations' && (
-            <IntegrationsView boot={boot} refresh={refresh} notify={notify} navigate={setView} />
-          )}
-          {view === 'mcp' && (
-            <McpView boot={boot} refresh={refresh} notify={notify} navigate={setView} />
-          )}
-          {view === 'automations' && (
-            <AutomationsView boot={boot} refresh={refresh} notify={notify} navigate={setView} />
-          )}
-          {view === 'activity' && (
-            <ActivityView boot={boot} refresh={refresh} notify={notify} navigate={setView} />
-          )}
-          {view === 'settings' && (
-            <SettingsView boot={boot} refresh={refresh} notify={notify} navigate={setView} />
-          )}
+          <ErrorBoundary>
+            {view === 'home' && <HomeView {...viewProps} />}
+            {view === 'chat' && <ChatView {...viewProps} />}
+            {view === 'live' && <LiveView {...viewProps} />}
+            {view === 'tasks' && <TasksView {...viewProps} />}
+            {view === 'agents' && <AgentsView {...viewProps} />}
+            {view === 'memory' && <MemoryView {...viewProps} />}
+            {view === 'integrations' && <IntegrationsView {...viewProps} />}
+            {view === 'mcp' && <McpView {...viewProps} />}
+            {view === 'automations' && <AutomationsView {...viewProps} />}
+            {view === 'activity' && <ActivityView {...viewProps} />}
+            {view === 'settings' && <SettingsView {...viewProps} />}
+          </ErrorBoundary>
         </div>
       </main>
 
@@ -267,7 +509,100 @@ export default function App() {
         />
       )}
 
-      <div className="toasts">
+      <CommandPalette
+        open={paletteOpen}
+        items={commandItems}
+        onClose={() => setPaletteOpen(false)}
+      />
+
+      {drawerOpen && (
+        <div className="drawer-overlay" onClick={() => setDrawerOpen(false)} role="presentation">
+          <aside
+            className="drawer"
+            onClick={(event) => event.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Notifications and approvals"
+          >
+            <div className="drawer-head">
+              <Icon name="bell" size={16} />
+              <div className="grow">
+                <div className="panel-title">Inbox &amp; Approvals</div>
+                <div className="panel-sub">{approvals.length} awaiting your decision</div>
+              </div>
+              <button
+                className="icon-btn"
+                onClick={() => setDrawerOpen(false)}
+                aria-label="Close notifications"
+              >
+                <Icon name="x" size={15} />
+              </button>
+            </div>
+            <div className="drawer-body">
+              <div className="stack" style={{ gap: 8 }}>
+                <div className="nav-section-label" style={{ padding: 0 }}>
+                  Pending approvals
+                </div>
+                {approvals.length === 0 ? (
+                  <div className="hint">No actions are waiting for approval.</div>
+                ) : (
+                  approvals.map((item) => (
+                    <div key={item.id} className="approval-card">
+                      <div className="row between" style={{ gap: 8 }}>
+                        <span className="approval-card-title">{item.tool}</span>
+                        <Badge tone={riskTone(item.risk)}>{item.risk}</Badge>
+                      </div>
+                      <div className="small muted">{item.summary}</div>
+                      <pre className="approval-card-args mono">
+                        {JSON.stringify(item.arguments, null, 2)}
+                      </pre>
+                      <div className="row end" style={{ gap: 6 }}>
+                        <button
+                          className="btn small"
+                          onClick={() => void decideApproval(item.id, 'deny')}
+                        >
+                          Deny
+                        </button>
+                        <button
+                          className="btn primary small"
+                          onClick={() => void decideApproval(item.id, 'approve')}
+                        >
+                          Approve
+                        </button>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+              <div className="divider" />
+              <div className="stack" style={{ gap: 8 }}>
+                <div className="nav-section-label" style={{ padding: 0 }}>
+                  Recent activity
+                </div>
+                {recentActivity.length === 0 ? (
+                  <div className="hint">No recent tool executions.</div>
+                ) : (
+                  recentActivity.map((row) => (
+                    <div key={row.id} className="list-row">
+                      <div className="grow">
+                        <div className="list-title">{row.summary}</div>
+                        <div className="list-meta">
+                          {row.kind} · {formatTime(row.createdAt)}
+                        </div>
+                      </div>
+                      <Badge tone={row.success ? 'green' : 'red'}>
+                        {row.success ? 'ok' : 'fail'}
+                      </Badge>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          </aside>
+        </div>
+      )}
+
+      <div className="toasts" aria-live="polite">
         {toasts.map((toast) => (
           <div key={toast.id} className={`toast ${toast.tone}`}>
             {toast.message}

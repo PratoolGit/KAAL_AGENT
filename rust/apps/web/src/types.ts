@@ -132,6 +132,7 @@ export interface ChatEvent {
   status?: string;
   tokensIn?: number;
   tokensOut?: number;
+  approval?: ApprovalRow;
 }
 
 export interface MemoryRow {
@@ -356,3 +357,20 @@ export interface AgentRoleRow {
   maxSteps: number;
   writes: boolean;
 }
+
+/** A pending or decided tool approval request. */
+export interface ApprovalRow {
+  id: string;
+  taskId: string | null;
+  stepId: string | null;
+  tool: string;
+  arguments: Record<string, unknown>;
+  category: string;
+  risk: string;
+  summary: string;
+  actionHash: string;
+  status: 'pending' | 'approved' | 'denied' | string;
+  createdAt: string;
+  decidedAt: string | null;
+}
+

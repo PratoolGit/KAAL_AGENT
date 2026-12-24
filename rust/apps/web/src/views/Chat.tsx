@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, streamChat } from '../api';
-import type { AgentRoleRow, Conversation, Message } from '../types';
+import type { AgentRoleRow, ApprovalRow, Conversation, Message } from '../types';
 import type { ViewProps } from '../App';
-import { Badge, Empty, Spinner, formatTime } from '../components/ui';
+import { Badge, Empty, Spinner, formatTime, riskTone } from '../components/ui';
+import { Markdown } from '../components/Markdown';
 import { Icon } from '../icons';
 import { useDictation } from '../voice/useDictation';
 import { SystemSpeaker, detectCapabilities } from '../voice/speech';
@@ -15,6 +16,7 @@ interface Pending {
   model: string | null;
   provider: string | null;
   reason: string | null;
+  approval: ApprovalRow | null;
 }
 
 const EMPTY_PENDING: Pending = {
@@ -25,22 +27,35 @@ const EMPTY_PENDING: Pending = {
   model: null,
   provider: null,
   reason: null,
+  approval: null,
 };
 
-export function ChatView({ boot, notify, refresh }: ViewProps) {
+export function ChatView({
+  boot,
+  notify,
+  refresh,
+  decideApproval,
+  initialConversationId,
+  initialChatPrompt,
+  clearChatIntent,
+}: ViewProps) {
   const [conversations, setConversations] = useState<Conversation[]>([]);
-  const [activeId, setActiveId] = useState<string | null>(null);
+  const [convSearch, setConvSearch] = useState('');
+  const [activeId, setActiveId] = useState<string | null>(initialConversationId);
   const [messages, setMessages] = useState<Message[]>([]);
-  const [draft, setDraft] = useState('');
+  const [draft, setDraft] = useState(initialChatPrompt ?? '');
   const [mode, setMode] = useState(boot.settings.agentMode);
   const [model, setModel] = useState<string>(boot.settings.defaultModel ?? 'auto');
   const [agent, setAgent] = useState<string>('assistant');
   const [agents, setAgents] = useState<AgentRoleRow[]>([]);
   const [pending, setPending] = useState<Pending | null>(null);
   const [busy, setBusy] = useState(false);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
   const [attachment, setAttachment] = useState<{ name: string; content: string } | null>(null);
   const abort = useRef<AbortController | null>(null);
   const speaker = useRef(new SystemSpeaker());
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const fileInput = useRef<HTMLInputElement | null>(null);
 
   const dictation = useDictation({
     deviceId: boot.settings.voice.inputDevice,
@@ -76,11 +91,9 @@ export function ChatView({ boot, notify, refresh }: ViewProps) {
       .then((data) => setAgents(data.agents))
       .catch(() => setAgents([]));
   }, []);
-  const scrollRef = useRef<HTMLDivElement | null>(null);
-  const fileInput = useRef<HTMLInputElement | null>(null);
 
   const loadConversations = useCallback(async () => {
-    const data = await api.get<{ conversations: Conversation[] }>('/conversations?limit=60');
+    const data = await api.get<{ conversations: Conversation[] }>('/conversations?limit=80');
     setConversations(data.conversations);
     return data.conversations;
   }, []);
@@ -88,10 +101,22 @@ export function ChatView({ boot, notify, refresh }: ViewProps) {
   useEffect(() => {
     void loadConversations()
       .then((list) => {
-        if (list.length > 0) setActiveId(list[0].id);
+        if (initialConversationId) {
+          setActiveId(initialConversationId);
+          clearChatIntent();
+        } else if (initialChatPrompt !== null) {
+          setActiveId(null);
+          setMessages([]);
+          setDraft(initialChatPrompt);
+          clearChatIntent();
+        } else if (!activeId && list.length > 0) {
+          setActiveId(list[0]!.id);
+        }
       })
       .catch((error: Error) => notify(error.message, 'error'));
-  }, [loadConversations, notify]);
+    // Intentionally consume navigation intent on mount.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     if (!activeId) {
@@ -107,6 +132,12 @@ export function ChatView({ boot, notify, refresh }: ViewProps) {
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' });
   }, [messages, pending?.text]);
+
+  const visibleConversations = useMemo(() => {
+    const q = convSearch.trim().toLowerCase();
+    if (!q) return conversations;
+    return conversations.filter((c) => c.title.toLowerCase().includes(q));
+  }, [conversations, convSearch]);
 
   const send = async (overrideText?: string) => {
     const text = (overrideText ?? draft).trim();
@@ -195,9 +226,15 @@ export function ChatView({ boot, notify, refresh }: ViewProps) {
                 void speak(event.content);
               }
               break;
-            case 'approval':
-              notify('KAAL needs approval for a tool. Raise autonomy in Agents or run in Ask mode.', 'error');
+            case 'approval': {
+              setPending((current) => ({
+                ...(current ?? EMPTY_PENDING),
+                approval: event.approval ?? null,
+              }));
+              notify('Action paused — review and approve or deny below.', 'error');
+              void refresh();
               break;
+            }
             case 'error':
               setPending((current) => ({
                 ...(current ?? EMPTY_PENDING),
@@ -250,6 +287,7 @@ export function ChatView({ boot, notify, refresh }: ViewProps) {
       });
       setActiveId(data.conversation.id);
       setMessages([]);
+      setPending(null);
       await loadConversations();
     } catch (error) {
       notify((error as Error).message, 'error');
@@ -266,6 +304,34 @@ export function ChatView({ boot, notify, refresh }: ViewProps) {
     }
   };
 
+  const copyMessage = async (id: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedId(id);
+      window.setTimeout(() => setCopiedId((cur) => (cur === id ? null : cur)), 1500);
+    } catch {
+      notify('Could not access clipboard', 'error');
+    }
+  };
+
+  const exportMarkdown = () => {
+    if (messages.length === 0) return;
+    const title = conversations.find((c) => c.id === activeId)?.title ?? 'kaal-conversation';
+    const md = [
+      `# ${title}`,
+      '',
+      ...messages.map((m) => `### ${m.role === 'user' ? 'You' : 'KAAL'}\n\n${m.content}\n`),
+    ].join('\n');
+    const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40) || 'chat'}.md`;
+    link.click();
+    URL.revokeObjectURL(url);
+    notify('Conversation exported as Markdown');
+  };
+
   const onAttach = async (file: File) => {
     if (file.size > 400_000) {
       notify('Keep attachments under 400 KB for now', 'error');
@@ -275,14 +341,24 @@ export function ChatView({ boot, notify, refresh }: ViewProps) {
     setAttachment({ name: file.name, content });
   };
 
+  const lastUserPrompt = [...messages].reverse().find((m) => m.role === 'user')?.content;
+
   return (
     <div className="chat-layout">
       <aside className="chat-rail">
         <button className="btn primary" onClick={() => void newChat()}>
           <Icon name="plus" size={15} /> New chat
         </button>
+        <input
+          className="input"
+          style={{ marginTop: 8, height: 32, fontSize: 12 }}
+          placeholder="Filter conversations…"
+          value={convSearch}
+          onChange={(event) => setConvSearch(event.target.value)}
+          aria-label="Filter conversations"
+        />
         <div className="list" style={{ marginTop: 6 }}>
-          {conversations.map((conversation) => (
+          {visibleConversations.map((conversation) => (
             <div
               key={conversation.id}
               className="list-row"
@@ -290,9 +366,9 @@ export function ChatView({ boot, notify, refresh }: ViewProps) {
                 cursor: 'pointer',
                 padding: '10px 11px',
                 borderColor:
-                  conversation.id === activeId ? 'rgba(139, 92, 246, 0.4)' : undefined,
+                  conversation.id === activeId ? 'var(--violet)' : undefined,
                 background:
-                  conversation.id === activeId ? 'rgba(139, 92, 246, 0.1)' : undefined,
+                  conversation.id === activeId ? 'var(--violet-soft)' : undefined,
               }}
               onClick={() => setActiveId(conversation.id)}
             >
@@ -317,21 +393,42 @@ export function ChatView({ boot, notify, refresh }: ViewProps) {
       </aside>
 
       <div className="chat-main">
+        {messages.length > 0 && (
+          <div className="row between" style={{ padding: '8px 22px 0', gap: 8 }}>
+            <span className="hint truncate">
+              {conversations.find((c) => c.id === activeId)?.title ?? 'Conversation'}
+            </span>
+            <button
+              className="btn small ghost"
+              onClick={exportMarkdown}
+              aria-label="Export conversation"
+            >
+              <Icon name="download" size={13} /> Export
+            </button>
+          </div>
+        )}
+
         <div className="chat-scroll" ref={scrollRef}>
           {messages.length === 0 && !pending && (
             <div style={{ margin: 'auto', width: '100%', maxWidth: 620 }}>
               <Empty icon="sparkles" title="Ask KAAL to do something">
                 Describe the outcome you want. In Execute mode KAAL plans, calls tools, verifies the
-                result and only then reports success.
+                result and asks before sensitive actions.
               </Empty>
             </div>
           )}
 
-          {messages.map((message) => (
+          {messages.map((message, index) => (
             <div key={message.id} className={`msg ${message.role}`}>
               <div className="avatar">{message.role === 'user' ? 'You' : 'K'}</div>
-              <div>
-                <div className="bubble">{message.content}</div>
+              <div style={{ minWidth: 0, maxWidth: 'min(760px, 100%)' }}>
+                <div className="bubble">
+                  {message.role === 'assistant' ? (
+                    <Markdown content={message.content} />
+                  ) : (
+                    message.content
+                  )}
+                </div>
                 <div className="msg-meta">
                   {message.model && <Badge tone="violet">{message.model}</Badge>}
                   <span>{formatTime(message.createdAt)}</span>
@@ -341,16 +438,37 @@ export function ChatView({ boot, notify, refresh }: ViewProps) {
                       className="icon-btn"
                       style={{ width: 24, height: 24 }}
                       aria-label="Copy message"
-                      onClick={() => void navigator.clipboard.writeText(message.content)}
+                      onClick={() => void copyMessage(message.id, message.content)}
                     >
-                      <Icon name="copy" size={12} />
+                      <Icon name={copiedId === message.id ? 'check' : 'copy'} size={12} />
                     </button>
+                    {message.role === 'assistant' && (
+                      <button
+                        className="icon-btn"
+                        style={{ width: 24, height: 24 }}
+                        aria-label="Read aloud"
+                        onClick={() => void speak(message.content)}
+                      >
+                        <Icon name="live" size={12} />
+                      </button>
+                    )}
                     {message.role === 'user' && (
                       <button
                         className="icon-btn"
                         style={{ width: 24, height: 24 }}
                         aria-label="Resend message"
                         onClick={() => void send(message.content)}
+                      >
+                        <Icon name="refresh" size={12} />
+                      </button>
+                    )}
+                    {message.role === 'assistant' && index === messages.length - 1 && lastUserPrompt && (
+                      <button
+                        className="icon-btn"
+                        style={{ width: 24, height: 24 }}
+                        aria-label="Retry response"
+                        title="Retry"
+                        onClick={() => void send(lastUserPrompt)}
                       >
                         <Icon name="refresh" size={12} />
                       </button>
@@ -364,7 +482,7 @@ export function ChatView({ boot, notify, refresh }: ViewProps) {
           {pending && (
             <div className="msg assistant">
               <div className="avatar">K</div>
-              <div style={{ minWidth: 220 }}>
+              <div style={{ minWidth: 220, maxWidth: 'min(760px, 100%)' }}>
                 <div className="bubble">
                   {pending.reasoning && (
                     <div className="dim small" style={{ marginBottom: 8 }}>
@@ -372,9 +490,44 @@ export function ChatView({ boot, notify, refresh }: ViewProps) {
                     </div>
                   )}
                   {pending.text ? (
-                    pending.text
+                    <Markdown content={pending.text} />
                   ) : pending.error ? (
                     <span style={{ color: 'var(--red)' }}>{pending.error}</span>
+                  ) : pending.approval ? (
+                    <div className="approval-card">
+                      <div className="row between" style={{ gap: 8 }}>
+                        <span className="approval-card-title">
+                          Approval required: {pending.approval.tool}
+                        </span>
+                        <Badge tone={riskTone(pending.approval.risk)}>
+                          {pending.approval.risk}
+                        </Badge>
+                      </div>
+                      <div className="small muted">{pending.approval.summary}</div>
+                      <pre className="approval-card-args mono">
+                        {JSON.stringify(pending.approval.arguments, null, 2)}
+                      </pre>
+                      <div className="row end" style={{ gap: 6 }}>
+                        <button
+                          className="btn small"
+                          onClick={async () => {
+                            await decideApproval(pending.approval!.id, 'deny');
+                            setPending(null);
+                          }}
+                        >
+                          Deny
+                        </button>
+                        <button
+                          className="btn primary small"
+                          onClick={async () => {
+                            await decideApproval(pending.approval!.id, 'approve');
+                            setPending(null);
+                          }}
+                        >
+                          Approve
+                        </button>
+                      </div>
+                    </div>
                   ) : (
                     <span className="typing">
                       <span />
@@ -382,13 +535,15 @@ export function ChatView({ boot, notify, refresh }: ViewProps) {
                       <span />
                     </span>
                   )}
-                  <div>
-                    {pending.tools.map((tool, index) => (
-                      <span className="tool-chip" key={`${tool.name}-${index}`}>
-                        <Icon name="mcp" size={11} /> {tool.name}
-                      </span>
-                    ))}
-                  </div>
+                  {pending.tools.length > 0 && (
+                    <div style={{ marginTop: 8 }}>
+                      {pending.tools.map((tool, index) => (
+                        <span className="tool-chip" key={`${tool.name}-${index}`}>
+                          <Icon name="mcp" size={11} /> {tool.name}
+                        </span>
+                      ))}
+                    </div>
+                  )}
                 </div>
                 <div className="msg-meta">
                   {pending.model && <Badge tone="violet">{pending.model}</Badge>}

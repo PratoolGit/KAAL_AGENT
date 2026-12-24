@@ -1,6 +1,18 @@
 # KAAL Rust rebuild — progress
 
-Updated: 2026-12-24 · version 0.3.0
+Updated: 2026-12-24 · version 0.3.0 (next: 0.4.0)
+
+## UI/UX transformation, approvals, task control & security hardening (Dec 2026)
+
+- **Design system & Figma**: Created Figma file `KAAL Design System & Concepts` with token collections (`KAAL Primitives`, `KAAL Color`, `KAAL Layout`) and three visual direction concepts (`Obsidian Atelier`, `Quartz Minimal`, `Copper Studio`), plus an interactive Dark/Light preview.
+- **Multi-theme & Light mode (`rust/apps/web/src/theme.ts`, `styles.css`, `index.html`, `Settings.tsx`)**: All three concepts plus Light/Dark mode are switchable in Settings and the Command Palette.
+- **Shell & productivity (`App.tsx`, `CommandPalette.tsx`, `ui.tsx`, `icons.tsx`)**: Grouped sidebar navigation with responsive mobile drawer, `Ctrl+K` / `⌘K` Command Palette, Approvals & Notifications slide-over drawer, `ErrorBoundary`, `Escape`-key modal dismissal, and missing icons (`info`, `alert`, `sun`, `moon`, `bell`, `menu`, `download`, etc.).
+- **Chat (`Chat.tsx`, `Markdown.tsx`, `Markdown.test.tsx`)**: Zero-dependency XSS-safe Markdown & code-block renderer with copy buttons, tables, conversation search, Markdown export, copy confirmation, read-aloud, retry, deep-linked thread selection from Home, and inline Approval cards.
+- **Dashboard (`Home.tsx`)**: Real `/voice/status` check, pending-approval banner with Approve/Deny controls, actionable quick-action cards, scheduled-automation count, and deep-linking into exact conversations.
+- **Onboarding (`Wizard.tsx`)**: Fixed Step 1 Back button bug (`setStep(2)` → `setStep(0)`), upgraded to a 4-step wizard (Welcome → Provider Cards → Voice & Privacy → Autonomy), and wired auto-onboarding + Settings "Re-run setup wizard".
+- **Tasks & Activity (`Tasks.tsx`, `Activity.tsx`)**: Search, status/category filters, failures-only toggle, live auto-polling, inline approval controls, Cancel, Re-run, and Delete actions.
+- **Bug fixes (`Integrations.tsx`, `Settings.tsx`)**: Fixed stale closure in OAuth polling, replaced per-render `new SystemSpeaker()` with `useRef`, eliminated keystroke-spam `PATCH /settings` calls by buffering text/number inputs and saving on blur, and added integration catalog search.
+- **API & desktop security (`routes.rs`, `tasks.rs`, `src-tauri/src/lib.rs`, `tauri.conf.json`, `api.ts`)**: Added `PATCH /api/conversations/{id}`, `POST /api/tasks/{id}/cancel`, and `DELETE /api/tasks/{id}`; moved `minimize_to_tray()` to read Tauri managed `Arc<AppState>` in-process; scrubbed `?token=` from the URL bar after storing in `sessionStorage`; replaced `"csp": null` with a loopback-scoped CSP.
 
 ## Google account sign-in — implemented, tests green, live-account check pending
 

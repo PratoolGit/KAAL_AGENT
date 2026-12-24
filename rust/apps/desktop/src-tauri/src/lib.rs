@@ -51,6 +51,7 @@ pub fn run() {
                     return Err(std::io::Error::other(message).into());
                 }
             };
+            app.manage(Arc::clone(&state));
             let server_router = router_with_dist(Arc::clone(&state), web_dist);
             let log_dir = data_dir.clone();
             tauri::async_runtime::spawn(async move {
@@ -126,38 +127,11 @@ pub fn run() {
         .expect("error while running KAAL");
 }
 
-/// Reads the persisted preference from the local core. On any failure the
-/// window closes normally rather than trapping the user in a hidden process.
+/// Reads the persisted preference directly from the managed in-process state
+/// instead of parsing the URL token or blocking on loopback HTTP.
 fn minimize_to_tray(app: &tauri::AppHandle) -> bool {
-    let Some(window) = app.get_webview_window("main") else {
-        return false;
-    };
-    let Ok(url) = window.url() else { return false };
-    let token = url
-        .query_pairs()
-        .find(|(key, _)| key == "token")
-        .map(|(_, value)| value.to_string());
-    let Some(token) = token else { return false };
-    let settings_url = format!(
-        "http://{}:{}/api/settings",
-        url.host_str().unwrap_or("127.0.0.1"),
-        url.port().unwrap_or(80)
-    );
-    let Ok(response) = reqwest::blocking::Client::new()
-        .get(settings_url)
-        .bearer_auth(token)
-        .timeout(std::time::Duration::from_millis(600))
-        .send()
-    else {
-        return false;
-    };
-    let Ok(payload) = response.json::<serde_json::Value>() else {
-        return false;
-    };
-    payload
-        .get("settings")
-        .and_then(|settings| settings.get("minimizeToTray"))
-        .and_then(|value| value.as_bool())
+    app.try_state::<Arc<AppState>>()
+        .map(|state| state.settings.read().minimize_to_tray)
         .unwrap_or(false)
 }
 

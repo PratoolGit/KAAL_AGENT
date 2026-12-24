@@ -7,6 +7,14 @@ function readToken(): string {
   const fromUrl = params.get('token');
   if (fromUrl) {
     sessionStorage.setItem(TOKEN_KEY, fromUrl);
+    try {
+      params.delete('token');
+      const next = params.toString();
+      const clean = `${window.location.pathname}${next ? `?${next}` : ''}${window.location.hash}`;
+      window.history.replaceState(null, '', clean);
+    } catch {
+      /* ignore in restricted contexts */
+    }
     return fromUrl;
   }
   return sessionStorage.getItem(TOKEN_KEY) ?? '';

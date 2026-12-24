@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { Component, useEffect, type ErrorInfo, type ReactNode } from 'react';
 import { Icon } from '../icons';
 
 export function Badge({
@@ -91,6 +91,17 @@ export function Modal({
   children: ReactNode;
   wide?: boolean;
 }) {
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
+
   return (
     <div className="overlay" onClick={onClose} role="presentation">
       <div
@@ -159,6 +170,55 @@ export function Toggle({
       <span className="small muted">{label}</span>
     </div>
   );
+}
+
+interface ErrorBoundaryState {
+  error: Error | null;
+}
+
+export class ErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryState> {
+  state: ErrorBoundaryState = { error: null };
+
+  static getDerivedStateFromError(error: Error): ErrorBoundaryState {
+    return { error };
+  }
+
+  componentDidCatch(_error: Error, _info: ErrorInfo) {
+    // Error is displayed gracefully to the user with a recovery button.
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <section className="panel" style={{ maxWidth: 560, margin: '36px auto' }}>
+          <div className="stack">
+            <div className="row" style={{ gap: 10 }}>
+              <Icon name="alert" size={20} />
+              <div className="panel-title">Something went wrong in this view</div>
+            </div>
+            <p className="muted small" style={{ margin: 0 }}>
+              {this.state.error.message || 'An unexpected rendering error occurred.'}
+            </p>
+            <div className="row end">
+              <button
+                className="btn"
+                onClick={() => this.setState({ error: null })}
+              >
+                Try again
+              </button>
+              <button
+                className="btn primary"
+                onClick={() => window.location.reload()}
+              >
+                Reload KAAL
+              </button>
+            </div>
+          </div>
+        </section>
+      );
+    }
+    return this.props.children;
+  }
 }
 
 export function riskTone(risk: string): 'green' | 'amber' | 'red' | 'default' {

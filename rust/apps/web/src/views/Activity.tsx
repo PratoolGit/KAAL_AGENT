@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { api } from '../api';
 import type { ActivityRow, AuditRow } from '../types';
 import type { ViewProps } from '../App';
@@ -9,6 +9,9 @@ export function ActivityView({ notify }: ViewProps) {
   const [executions, setExecutions] = useState<ActivityRow[]>([]);
   const [audit, setAudit] = useState<AuditRow[]>([]);
   const [loading, setLoading] = useState(true);
+  const [tab, setTab] = useState<'all' | 'executions' | 'audit'>('all');
+  const [query, setQuery] = useState('');
+  const [failuresOnly, setFailuresOnly] = useState(false);
 
   useEffect(() => {
     void api
@@ -21,66 +24,134 @@ export function ActivityView({ notify }: ViewProps) {
       .finally(() => setLoading(false));
   }, [notify]);
 
+  const filteredExec = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return executions.filter((row) => {
+      if (failuresOnly && row.success) return false;
+      if (!q) return true;
+      return (
+        row.summary.toLowerCase().includes(q) ||
+        row.actor.toLowerCase().includes(q) ||
+        row.kind.toLowerCase().includes(q)
+      );
+    });
+  }, [executions, query, failuresOnly]);
+
+  const filteredAudit = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return audit.filter((row) => {
+      if (failuresOnly && row.outcome === 'ok') return false;
+      if (!q) return true;
+      return (
+        row.action.toLowerCase().includes(q) ||
+        row.category.toLowerCase().includes(q) ||
+        (row.detail?.toLowerCase().includes(q) ?? false)
+      );
+    });
+  }, [audit, query, failuresOnly]);
+
   if (loading) {
     return <div className="hint">Loading activity…</div>;
   }
 
   return (
-    <div className="grid cols-2" style={{ alignItems: 'start' }}>
-      <Panel title="Tool executions" subtitle="A readable record of what KAAL did and how each action ended" tight>
-        {executions.length === 0 ? (
-          <Empty title="No executions yet" icon="activity">
-            Tool calls made by the agent appear here with timing, arguments and results.
-          </Empty>
-        ) : (
-          <div className="list">
-            {executions.map((row) => (
-              <div className="list-row" key={row.id}>
-                <div className="grow">
-                  <div className="list-title">
-                    {row.actor} · {row.kind}
-                  </div>
-                  <div className="list-meta">{row.summary}</div>
-                  <div className="list-meta mono">
-                    {row.detail?.slice(0, 220) ?? ''}
-                  </div>
-                </div>
-                <Badge tone={row.success ? 'green' : 'red'}>
-                  {row.success ? 'ok' : 'failed'}
-                </Badge>
-                <span className="hint">{formatTime(row.createdAt)}</span>
-              </div>
-            ))}
-          </div>
-        )}
-      </Panel>
+    <div className="stack">
+      <div className="row" style={{ flexWrap: 'wrap', gap: 8 }}>
+        <input
+          className="input"
+          style={{ maxWidth: 300 }}
+          placeholder="Search executions & audit…"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          aria-label="Search activity"
+        />
+        <div className="row" style={{ gap: 6 }}>
+          {(['all', 'executions', 'audit'] as const).map((key) => (
+            <button
+              key={key}
+              className={`btn small ${tab === key ? 'primary' : ''}`}
+              onClick={() => setTab(key)}
+            >
+              {key === 'all' ? 'All' : key === 'executions' ? 'Executions' : 'Security audit'}
+            </button>
+          ))}
+        </div>
+        <button
+          className={`btn small ${failuresOnly ? 'danger' : ''}`}
+          onClick={() => setFailuresOnly((cur) => !cur)}
+        >
+          {failuresOnly ? 'Showing failures' : 'Failures only'}
+        </button>
+      </div>
 
-      <Panel title="Security audit" subtitle="Security events and permission decisions recorded by the core" tight>
-        {audit.length === 0 ? (
-          <Empty title="Audit trail is empty" icon="shield">
-            Privileged actions are recorded with their permission category and outcome.
-          </Empty>
-        ) : (
-          <div className="timeline">
-            {audit.map((row) => (
-              <div className="tl-item" key={row.id}>
-                <div className={`tl-dot ${row.outcome === 'ok' ? 'ok' : 'fail'}`}>
-                  <Icon name={row.outcome === 'ok' ? 'check' : 'x'} size={11} />
-                </div>
-                <div>
-                  <div className="tl-title">{row.action}</div>
-                  <div className="tl-body">
-                    <span className="chip mono">{row.category}</span>{' '}
-                    {row.target ? `target ${row.target} · ` : ''}
-                    {row.detail ?? row.outcome}
-                    <div className="dim">{formatTime(row.createdAt)}</div>
+      <div className={`grid ${tab === 'all' ? 'cols-2' : ''}`} style={{ alignItems: 'start' }}>
+        {tab !== 'audit' && (
+          <Panel
+            title="Tool executions"
+            subtitle="A readable record of what KAAL did and how each action ended"
+            tight
+          >
+            {filteredExec.length === 0 ? (
+              <Empty title="No matching executions" icon="activity">
+                Tool calls made by the agent appear here with timing, arguments and results.
+              </Empty>
+            ) : (
+              <div className="list">
+                {filteredExec.map((row) => (
+                  <div className="list-row" key={row.id}>
+                    <div className="grow">
+                      <div className="list-title">
+                        {row.actor} · {row.kind}
+                      </div>
+                      <div className="list-meta">{row.summary}</div>
+                      {row.detail && (
+                        <div className="list-meta mono">{row.detail.slice(0, 220)}</div>
+                      )}
+                    </div>
+                    <Badge tone={row.success ? 'green' : 'red'}>
+                      {row.success ? 'ok' : 'failed'}
+                    </Badge>
+                    <span className="hint">{formatTime(row.createdAt)}</span>
                   </div>
-                </div>
+                ))}
               </div>
-            ))}
-          </div>
+            )}
+          </Panel>
         )}
-      </Panel>
+
+        {tab !== 'executions' && (
+          <Panel
+            title="Security audit"
+            subtitle="Security events and permission decisions recorded by the core"
+            tight
+          >
+            {filteredAudit.length === 0 ? (
+              <Empty title="No matching audit events" icon="shield">
+                Privileged actions are recorded with their permission category and outcome.
+              </Empty>
+            ) : (
+              <div className="timeline">
+                {filteredAudit.map((row) => (
+                  <div className="tl-item" key={row.id}>
+                    <div className={`tl-dot ${row.outcome === 'ok' ? 'ok' : 'fail'}`}>
+                      <Icon name={row.outcome === 'ok' ? 'check' : 'x'} size={11} />
+                    </div>
+                    <div>
+                      <div className="tl-title">{row.action}</div>
+                      <div className="tl-body">
+                        <span className="chip mono">{row.category}</span>{' '}
+                        {row.target ? `target ${row.target} · ` : ''}
+                        {row.detail ?? row.outcome}
+                        <div className="dim">{formatTime(row.createdAt)}</div>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </Panel>
+        )}
+      </div>
     </div>
   );
 }

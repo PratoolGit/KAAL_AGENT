@@ -94,6 +94,14 @@ impl Database {
         rows.iter().map(task_from_row).collect()
     }
 
+    pub async fn delete_task(&self, id: TaskId) -> Result<()> {
+        sqlx::query("DELETE FROM tasks WHERE id = ?")
+            .bind(id.as_uuid().to_string())
+            .execute(self.pool())
+            .await?;
+        Ok(())
+    }
+
     pub async fn insert_step(&self, step: &TaskStep) -> Result<()> {
         sqlx::query(
             "INSERT INTO task_steps (id, task_id, idx, title, tool, arguments, status, result, error, \

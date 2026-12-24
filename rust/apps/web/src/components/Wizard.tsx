@@ -1,8 +1,18 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api } from '../api';
 import type { Bootstrap } from '../types';
 import { Badge, Field, Modal } from './ui';
 import { Icon } from '../icons';
+import { detectCapabilities, type VoiceCapabilities } from '../voice/speech';
+
+const PROVIDER_CARDS = [
+  { id: 'openrouter', name: 'OpenRouter', hint: 'One key, 100+ models', url: 'https://openrouter.ai/api/v1' },
+  { id: 'openai', name: 'OpenAI', hint: 'GPT & Whisper voice', url: 'https://api.openai.com/v1' },
+  { id: 'anthropic', name: 'Anthropic', hint: 'Claude models', url: 'https://api.anthropic.com' },
+  { id: 'google', name: 'Google AI Studio', hint: 'Gemini models', url: '' },
+  { id: 'groq', name: 'Groq', hint: 'Ultra-fast free tier', url: 'https://api.groq.com/openai/v1' },
+  { id: 'local', name: 'Local endpoint', hint: 'Ollama / LM Studio — no key', url: 'http://127.0.0.1:11434/v1' },
+];
 
 export function Wizard({
   boot,
@@ -19,15 +29,25 @@ export function Wizard({
   const [kind, setKind] = useState('openrouter');
   const [apiKey, setApiKey] = useState('');
   const [baseUrl, setBaseUrl] = useState('');
-  const [autonomy, setAutonomy] = useState(1);
+  const [autonomy, setAutonomy] = useState(boot.settings.autonomyLevel ?? 1);
+  const [autoSpeak, setAutoSpeak] = useState(boot.settings.voice.autoSpeak);
+  const [caps, setCaps] = useState<VoiceCapabilities | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    void detectCapabilities().then(setCaps);
+  }, []);
 
   const finish = async () => {
     setBusy(true);
     setError(null);
     try {
-      await api.patch('/settings', { onboardingComplete: true, autonomyLevel: autonomy });
+      await api.patch('/settings', {
+        onboardingComplete: true,
+        autonomyLevel: autonomy,
+        voice: { ...boot.settings.voice, autoSpeak },
+      });
       await onDone();
     } catch (cause) {
       setError((cause as Error).message);
@@ -45,7 +65,7 @@ export function Wizard({
         apiKey: apiKey.trim() || undefined,
         baseUrl: baseUrl.trim() || undefined,
       });
-      notify('Provider added');
+      notify('Provider connected');
       setStep(2);
     } catch (cause) {
       setError((cause as Error).message);
@@ -57,12 +77,12 @@ export function Wizard({
   return (
     <Modal
       title="Welcome to KAAL"
-      subtitle="Three quick steps — everything stays on this machine"
+      subtitle="Four quick steps — everything stays on this machine"
       onClose={onClose}
       wide
     >
-      <div className="steps-dots">
-        {[0, 1, 2].map((index) => (
+      <div className="steps-dots" aria-label={`Step ${step + 1} of 4`}>
+        {[0, 1, 2, 3].map((index) => (
           <span key={index} className={index <= step ? 'on' : ''} />
         ))}
       </div>
@@ -72,28 +92,31 @@ export function Wizard({
           <div className="wizard-hero">
             <h1>Your personal AI operating assistant</h1>
             <p>
-              KAAL runs natively on Windows, keeps your conversations and memories in a local SQLite
-              database, and only calls the AI provider you choose. You stay in control of every tool.
+              KAAL runs locally, stores conversations and memories in SQLite on your computer, and
+              only contacts the AI providers and integrations you explicitly connect.
             </p>
           </div>
           <div className="grid cols-3">
             <div className="stat">
               <Icon name="shield" size={18} />
-              <div className="stat-label">Local-first</div>
-              <div className="stat-hint">Secrets in Windows Credential Manager</div>
+              <div className="stat-label">Vault-backed</div>
+              <div className="stat-hint">Keys in OS credential manager</div>
             </div>
             <div className="stat">
               <Icon name="agents" size={18} />
               <div className="stat-label">Agentic</div>
-              <div className="stat-hint">Plans, executes, verifies</div>
+              <div className="stat-hint">Plans, acts, verifies, asks first</div>
             </div>
             <div className="stat">
               <Icon name="live" size={18} />
-              <div className="stat-label">Voice</div>
-              <div className="stat-hint">Live Talk with barge-in</div>
+              <div className="stat-label">Voice ready</div>
+              <div className="stat-hint">Free system voices &amp; Live Talk</div>
             </div>
           </div>
           <div className="row end">
+            <button className="btn ghost" onClick={() => void finish()}>
+              Skip setup
+            </button>
             <button className="btn primary" onClick={() => setStep(1)}>
               Get started
             </button>
@@ -106,29 +129,36 @@ export function Wizard({
           <div className="wizard-hero">
             <h1>Connect an AI provider</h1>
             <p>
-              Bring your own key. KAAL supports OpenRouter, OpenAI, Anthropic, Google AI Studio,
-              Groq, NVIDIA NIM and any OpenAI-compatible endpoint.
+              Pick one to get started — you can add more anytime in Settings. Local endpoints like
+              Ollama require no API key.
             </p>
           </div>
-          <Field label="Provider">
-            <select className="select" value={kind} onChange={(event) => setKind(event.target.value)}>
-              <option value="openrouter">OpenRouter</option>
-              <option value="openai">OpenAI</option>
-              <option value="anthropic">Anthropic</option>
-              <option value="google">Google AI Studio</option>
-              <option value="groq">Groq</option>
-              <option value="nvidia">NVIDIA NIM</option>
-              <option value="local">Local endpoint</option>
-              <option value="openai_compatible">OpenAI-compatible</option>
-            </select>
-          </Field>
-          <Field label="API key" hint="Stored in the OS credential vault, never in the database.">
+          <div className="grid cols-3" style={{ gap: 8 }}>
+            {PROVIDER_CARDS.map((card) => (
+              <button
+                key={card.id}
+                type="button"
+                className={`card-select ${kind === card.id ? 'active' : ''}`}
+                onClick={() => {
+                  setKind(card.id);
+                  setBaseUrl(card.url);
+                }}
+              >
+                <div className="list-title">{card.name}</div>
+                <div className="list-meta">{card.hint}</div>
+              </button>
+            ))}
+          </div>
+          <Field
+            label={kind === 'local' ? 'API key (optional for local)' : 'API key'}
+            hint="Stored in the OS credential vault, never in SQLite."
+          >
             <input
               className="input"
               type="password"
               value={apiKey}
               onChange={(event) => setApiKey(event.target.value)}
-              placeholder="sk-…"
+              placeholder={kind === 'local' ? 'Optional' : 'sk-…'}
             />
           </Field>
           <Field label="Base URL (optional)">
@@ -141,11 +171,11 @@ export function Wizard({
           </Field>
           {error && <div className="banner">{error}</div>}
           <div className="row">
-            <button className="btn ghost" onClick={() => void finish()}>
+            <button className="btn ghost" onClick={() => setStep(2)}>
               Skip for now
             </button>
             <div className="grow" />
-            <button className="btn" onClick={() => setStep(2)}>
+            <button className="btn" onClick={() => setStep(0)}>
               Back
             </button>
             <button
@@ -153,7 +183,7 @@ export function Wizard({
               disabled={busy || (kind !== 'local' && apiKey.trim().length < 8)}
               onClick={() => void addKey()}
             >
-              {busy ? 'Saving…' : 'Continue'}
+              {busy ? 'Saving…' : 'Connect & continue'}
             </button>
           </div>
         </div>
@@ -162,29 +192,81 @@ export function Wizard({
       {step === 2 && (
         <div className="stack">
           <div className="wizard-hero">
+            <h1>Voice &amp; privacy preferences</h1>
+            <p>
+              KAAL uses free built-in system voices by default. Cloud speech is strictly optional.
+            </p>
+          </div>
+          <div className="row" style={{ gap: 8 }}>
+            <Badge tone={caps?.synthesis ? 'green' : 'amber'}>
+              {caps?.synthesis ? `${caps.voices.length} system voices detected` : 'No system voices detected'}
+            </Badge>
+            <Badge tone={caps?.recognition ? 'green' : 'default'}>
+              {caps?.recognition ? 'Browser speech input ready' : 'Local Whisper supported in Settings'}
+            </Badge>
+          </div>
+          <button
+            type="button"
+            className={`list-row ${autoSpeak ? 'active' : ''}`}
+            style={{
+              textAlign: 'left',
+              cursor: 'pointer',
+              borderColor: autoSpeak ? 'var(--violet)' : undefined,
+              background: autoSpeak ? 'var(--violet-soft)' : undefined,
+            }}
+            onClick={() => setAutoSpeak(!autoSpeak)}
+          >
+            <div className="grow">
+              <div className="list-title">Speak chat replies aloud</div>
+              <div className="list-meta">
+                Automatically read assistant responses using your selected system voice.
+              </div>
+            </div>
+            <Badge tone={autoSpeak ? 'violet' : 'default'}>{autoSpeak ? 'On' : 'Off'}</Badge>
+          </button>
+          <div className="banner info">
+            <Icon name="shield" size={16} />
+            <span>
+              Memories stay inside your local database and can be inspected, edited, exported, or
+              deleted at any time in the Memory tab.
+            </span>
+          </div>
+          <div className="row end">
+            <button className="btn" onClick={() => setStep(1)}>
+              Back
+            </button>
+            <button className="btn primary" onClick={() => setStep(3)}>
+              Continue
+            </button>
+          </div>
+        </div>
+      )}
+
+      {step === 3 && (
+        <div className="stack">
+          <div className="wizard-hero">
             <h1>Choose how much KAAL may do</h1>
             <p>
-              You can change this at any time in Agents. Destructive or input-controlling actions
-              always respect these rules.
+              You can change this anytime in Agents. High-risk or destructive actions respect your
+              approval rules.
             </p>
           </div>
           <div className="stack" style={{ gap: 8 }}>
             {[
               { level: 0, name: 'Observe', detail: 'Answer only. No tools may run.' },
-              { level: 1, name: 'Ask', detail: 'Propose tools; you approve each action.' },
+              { level: 1, name: 'Ask (Recommended)', detail: 'Propose tools; you approve each action.' },
               { level: 2, name: 'Assist', detail: 'Run read-only tools automatically.' },
               { level: 3, name: 'Trusted', detail: 'Run approved categories unattended.' },
             ].map((option) => (
               <button
                 key={option.level}
+                type="button"
                 className="list-row"
                 style={{
                   textAlign: 'left',
                   cursor: 'pointer',
-                  borderColor:
-                    autonomy === option.level ? 'rgba(139,92,246,.5)' : undefined,
-                  background:
-                    autonomy === option.level ? 'rgba(139,92,246,.1)' : undefined,
+                  borderColor: autonomy === option.level ? 'var(--violet)' : undefined,
+                  background: autonomy === option.level ? 'var(--violet-soft)' : undefined,
                 }}
                 onClick={() => setAutonomy(option.level)}
               >
@@ -198,7 +280,7 @@ export function Wizard({
           </div>
           {error && <div className="banner">{error}</div>}
           <div className="row end">
-            <button className="btn" onClick={() => setStep(1)}>
+            <button className="btn" onClick={() => setStep(2)}>
               Back
             </button>
             <button className="btn primary" disabled={busy} onClick={() => void finish()}>

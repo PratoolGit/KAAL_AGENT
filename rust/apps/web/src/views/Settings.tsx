@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
 import type { ProviderKindRow } from '../types';
 import type { ViewProps } from '../App';
 import { Badge, Empty, Field, Modal, Panel, Toggle } from '../components/ui';
 import { Icon } from '../icons';
+import { THEME_CONCEPTS } from '../theme';
 import {
   SystemSpeaker,
   detectCapabilities,
@@ -12,7 +13,16 @@ import {
   type VoiceCapabilities,
 } from '../voice/speech';
 
-export function SettingsView({ boot, refresh, notify }: ViewProps) {
+export function SettingsView({
+  boot,
+  refresh,
+  notify,
+  openWizard,
+  themeConcept,
+  setThemeConcept,
+  themeMode,
+  setThemeMode,
+}: ViewProps) {
   const [kinds, setKinds] = useState<ProviderKindRow[]>([]);
   const [adding, setAdding] = useState(false);
   const [form, setForm] = useState({ kind: 'openrouter', name: '', apiKey: '', baseUrl: '' });
@@ -24,7 +34,23 @@ export function SettingsView({ boot, refresh, notify }: ViewProps) {
   const [micTest, setMicTest] = useState<'idle' | 'recording' | 'ok'>('idle');
   const [micLevel, setMicLevel] = useState(0);
   const [localModels, setLocalModels] = useState<{ available: boolean; detail: string; modelsDir: string } | null>(null);
-  const speaker = new SystemSpeaker();
+  const [dailyBudget, setDailyBudget] = useState(String(boot.settings.dailyBudgetUsd));
+  const [maxContext, setMaxContext] = useState(String(boot.settings.maxContextTokens));
+  const [localSttBinary, setLocalSttBinary] = useState(boot.settings.voice.localSttBinary ?? '');
+  const [localSttModel, setLocalSttModel] = useState(boot.settings.voice.localSttModel ?? '');
+  const speaker = useRef(new SystemSpeaker());
+
+  useEffect(() => {
+    setDailyBudget(String(boot.settings.dailyBudgetUsd));
+    setMaxContext(String(boot.settings.maxContextTokens));
+    setLocalSttBinary(boot.settings.voice.localSttBinary ?? '');
+    setLocalSttModel(boot.settings.voice.localSttModel ?? '');
+  }, [
+    boot.settings.dailyBudgetUsd,
+    boot.settings.maxContextTokens,
+    boot.settings.voice.localSttBinary,
+    boot.settings.voice.localSttModel,
+  ]);
 
   useEffect(() => {
     void detectCapabilities().then(setCaps);
@@ -58,7 +84,7 @@ export function SettingsView({ boot, refresh, notify }: ViewProps) {
       notify('No system voice is installed on this machine', 'error');
       return;
     }
-    await speaker.speak('KAAL voice check. Your settings sound like this.', {
+    await speaker.current.speak('KAAL voice check. Your settings sound like this.', {
       voiceURI: boot.settings.voice.ttsVoice,
       rate: boot.settings.voice.speechRate,
       volume: boot.settings.voice.volume,
@@ -162,6 +188,51 @@ export function SettingsView({ boot, refresh, notify }: ViewProps) {
   return (
     <div className="stack">
       <Panel
+        title="Appearance"
+        subtitle="Choose your visual direction and color mode — instant across every view"
+        actions={
+          <div className="row" style={{ gap: 6 }}>
+            <button
+              className={`btn small ${themeMode === 'dark' ? 'primary' : ''}`}
+              onClick={() => {
+                setThemeMode('dark');
+                void saveSettings({ theme: 'dark' });
+              }}
+            >
+              <Icon name="moon" size={13} /> Dark
+            </button>
+            <button
+              className={`btn small ${themeMode === 'light' ? 'primary' : ''}`}
+              onClick={() => {
+                setThemeMode('light');
+                void saveSettings({ theme: 'light' });
+              }}
+            >
+              <Icon name="sun" size={13} /> Light
+            </button>
+          </div>
+        }
+      >
+        <div className="grid cols-3" style={{ gap: 10 }}>
+          {THEME_CONCEPTS.map((concept) => (
+            <button
+              key={concept.id}
+              type="button"
+              className={`card-select ${themeConcept === concept.id ? 'active' : ''}`}
+              aria-pressed={themeConcept === concept.id}
+              onClick={() => setThemeConcept(concept.id)}
+            >
+              <div className="row between" style={{ marginBottom: 4 }}>
+                <strong style={{ fontSize: 12.5 }}>{concept.name}</strong>
+                <span className="theme-swatch-dot" style={{ background: concept.swatch }} />
+              </div>
+              <div className="list-meta">{concept.desc}</div>
+            </button>
+          ))}
+        </div>
+      </Panel>
+
+      <Panel
         title="AI providers"
         subtitle="Keys are written to the OS credential vault, never to SQLite"
         actions={
@@ -242,28 +313,36 @@ export function SettingsView({ boot, refresh, notify }: ViewProps) {
               </select>
             </Field>
             <div className="grid cols-2">
-              <Field label="Daily budget (USD)">
+              <Field label="Daily budget (USD)" hint="Saved when you leave the field.">
                 <input
                   className="input"
                   type="number"
                   min={0}
                   step={0.5}
-                  value={boot.settings.dailyBudgetUsd}
-                  onChange={(event) =>
-                    void saveSettings({ dailyBudgetUsd: Number(event.target.value) })
-                  }
+                  value={dailyBudget}
+                  onChange={(event) => setDailyBudget(event.target.value)}
+                  onBlur={() => {
+                    const parsed = Number(dailyBudget);
+                    if (!Number.isNaN(parsed) && parsed !== boot.settings.dailyBudgetUsd) {
+                      void saveSettings({ dailyBudgetUsd: parsed });
+                    }
+                  }}
                 />
               </Field>
-              <Field label="Max context tokens">
+              <Field label="Max context tokens" hint="Saved when you leave the field.">
                 <input
                   className="input"
                   type="number"
                   min={2000}
                   step={1000}
-                  value={boot.settings.maxContextTokens}
-                  onChange={(event) =>
-                    void saveSettings({ maxContextTokens: Number(event.target.value) })
-                  }
+                  value={maxContext}
+                  onChange={(event) => setMaxContext(event.target.value)}
+                  onBlur={() => {
+                    const parsed = Number(maxContext);
+                    if (!Number.isNaN(parsed) && parsed >= 2000 && parsed !== boot.settings.maxContextTokens) {
+                      void saveSettings({ maxContextTokens: parsed });
+                    }
+                  }}
                 />
               </Field>
             </div>
@@ -471,42 +550,44 @@ export function SettingsView({ boot, refresh, notify }: ViewProps) {
 
             <Field
               label="Local Whisper binary"
-              hint="Optional. Point at whisper-cli.exe; empty means auto-detect on PATH."
+              hint="Optional. Point at whisper-cli.exe; empty means auto-detect on PATH. Saved on blur."
             >
               <input
                 className="input mono"
                 placeholder="C:\\Tools\\whisper\\whisper-cli.exe"
-                value={boot.settings.voice.localSttBinary ?? ''}
-                onChange={(event) =>
-                  void saveSettings({
-                    voice: {
-                      ...boot.settings.voice,
-                      localSttBinary: event.target.value || null,
-                    },
-                  })
-                }
+                value={localSttBinary}
+                onChange={(event) => setLocalSttBinary(event.target.value)}
+                onBlur={() => {
+                  const next = localSttBinary.trim() || null;
+                  if (next !== boot.settings.voice.localSttBinary) {
+                    void saveSettings({
+                      voice: { ...boot.settings.voice, localSttBinary: next },
+                    });
+                  }
+                }}
               />
             </Field>
             <Field
               label="Local Whisper model"
               hint={
                 localModels
-                  ? `ggml model file. Models folder: ${localModels.modelsDir}`
-                  : 'ggml model file, for example ggml-base.en.bin'
+                  ? `ggml model file. Models folder: ${localModels.modelsDir}. Saved on blur.`
+                  : 'ggml model file, for example ggml-base.en.bin. Saved on blur.'
               }
             >
               <input
                 className="input mono"
                 placeholder="C:\\Models\\ggml-base.en.bin"
-                value={boot.settings.voice.localSttModel ?? ''}
-                onChange={(event) =>
-                  void saveSettings({
-                    voice: {
-                      ...boot.settings.voice,
-                      localSttModel: event.target.value || null,
-                    },
-                  })
-                }
+                value={localSttModel}
+                onChange={(event) => setLocalSttModel(event.target.value)}
+                onBlur={() => {
+                  const next = localSttModel.trim() || null;
+                  if (next !== boot.settings.voice.localSttModel) {
+                    void saveSettings({
+                      voice: { ...boot.settings.voice, localSttModel: next },
+                    });
+                  }
+                }}
               />
             </Field>
             {localModels && (
@@ -567,7 +648,7 @@ export function SettingsView({ boot, refresh, notify }: ViewProps) {
           <div className="row" style={{ marginTop: 12 }}>
             <button
               className="btn small"
-              onClick={() => void saveSettings({ onboardingComplete: false })}
+              onClick={() => openWizard()}
             >
               Re-run setup wizard
             </button>

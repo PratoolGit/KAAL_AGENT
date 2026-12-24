@@ -110,14 +110,18 @@ pub fn router_with_dist(state: Arc<AppState>, dist: std::path::PathBuf) -> Route
             "/conversations",
             get(list_conversations).post(create_conversation),
         )
-        .route("/conversations/{id}", delete(delete_conversation))
+        .route(
+            "/conversations/{id}",
+            delete(delete_conversation).patch(update_conversation),
+        )
         .route("/conversations/{id}/messages", get(list_messages))
         .route("/chat", post(chat))
         .route("/memory", get(list_memory).post(add_memory))
         .route("/memory/export", get(export_memory))
         .route("/memory/{id}", delete(delete_memory).patch(update_memory))
         .route("/tasks", get(list_tasks))
-        .route("/tasks/{id}", get(task_detail))
+        .route("/tasks/{id}", get(task_detail).delete(delete_task))
+        .route("/tasks/{id}/cancel", post(cancel_task))
         .route("/tools", get(list_tools))
         .route("/agents", get(list_agents))
         .route("/automations", get(list_automations).post(save_automation))
@@ -456,6 +460,36 @@ async fn delete_conversation(
         .map_err(|_| KaalError::InvalidInput("invalid conversation id".into()))?;
     state.db.delete_conversation(id).await?;
     Ok(Json(json!({ "deleted": true })))
+}
+
+async fn update_conversation(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> ApiResult {
+    let id: kaal_core::ConversationId = id
+        .parse()
+        .map_err(|_| KaalError::InvalidInput("invalid conversation id".into()))?;
+    let mut conversation = state
+        .db
+        .get_conversation(id)
+        .await?
+        .ok_or_else(|| KaalError::NotFound("conversation".into()))?;
+    if let Some(title) = body.get("title").and_then(|v| v.as_str()) {
+        let trimmed = title.trim();
+        if !trimmed.is_empty() {
+            conversation.title = trimmed.chars().take(120).collect();
+        }
+    }
+    if let Some(pinned) = body.get("pinned").and_then(|v| v.as_bool()) {
+        conversation.pinned = pinned;
+    }
+    if let Some(archived) = body.get("archived").and_then(|v| v.as_bool()) {
+        conversation.archived = archived;
+    }
+    conversation.updated_at = chrono::Utc::now();
+    state.db.update_conversation(&conversation).await?;
+    Ok(Json(json!({ "conversation": conversation })))
 }
 
 async fn list_messages(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> ApiResult {
@@ -809,6 +843,53 @@ async fn task_detail(State(state): State<Arc<AppState>>, Path(id): Path<String>)
         .ok_or_else(|| KaalError::NotFound("task".into()))?;
     let steps = state.db.list_steps(id).await?;
     Ok(Json(json!({ "task": task, "steps": steps })))
+}
+
+async fn cancel_task(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> ApiResult {
+    let id: kaal_core::TaskId = id
+        .parse()
+        .map_err(|_| KaalError::InvalidInput("invalid task id".into()))?;
+    let mut task = state
+        .db
+        .get_task(id)
+        .await?
+        .ok_or_else(|| KaalError::NotFound("task".into()))?;
+    if !matches!(
+        task.status,
+        kaal_core::TaskStatus::Completed
+            | kaal_core::TaskStatus::Failed
+            | kaal_core::TaskStatus::Cancelled
+    ) {
+        task.status = kaal_core::TaskStatus::Cancelled;
+        task.error = Some("cancelled by user".into());
+        task.completed_at = Some(chrono::Utc::now());
+        task.updated_at = chrono::Utc::now();
+        state.db.update_task(&task).await?;
+        let _ = state
+            .events
+            .send(kaal_core::KaalEvent::TaskUpdated { task: task.clone() });
+        state
+            .db
+            .log_execution(
+                "task",
+                "user",
+                "task cancelled",
+                Some(&task.objective),
+                Some(task.id),
+                true,
+            )
+            .await
+            .ok();
+    }
+    Ok(Json(json!({ "task": task })))
+}
+
+async fn delete_task(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> ApiResult {
+    let id: kaal_core::TaskId = id
+        .parse()
+        .map_err(|_| KaalError::InvalidInput("invalid task id".into()))?;
+    state.db.delete_task(id).await?;
+    Ok(Json(json!({ "deleted": true })))
 }
 
 async fn list_tools(State(state): State<Arc<AppState>>) -> ApiResult {

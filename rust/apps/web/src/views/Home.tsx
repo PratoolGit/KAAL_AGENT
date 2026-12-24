@@ -1,15 +1,48 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api';
-import type { ActivityRow, Conversation, IntegrationRow, TaskRow } from '../types';
+import type { ActivityRow, AutomationRow, Conversation, IntegrationRow, TaskRow } from '../types';
 import type { ViewProps } from '../App';
 import { Badge, Empty, Panel, Stat, formatTime } from '../components/ui';
 import { Icon } from '../icons';
 
-export function HomeView({ boot, navigate, notify }: ViewProps) {
+const QUICK_ACTIONS = [
+  {
+    title: 'Research & compare',
+    sub: 'Multi-step report with trade-offs',
+    prompt: 'Research and compare the best options for ',
+  },
+  {
+    title: 'Plan a project',
+    sub: 'Break down goals into actionable steps',
+    prompt: 'Help me plan a clear step-by-step roadmap for ',
+  },
+  {
+    title: 'Review my inbox',
+    sub: 'Summarize unread emails & action items',
+    prompt: 'Check my recent emails and summarize urgent messages and follow-ups.',
+  },
+  {
+    title: 'Organize notes',
+    sub: 'Save key facts into long-term memory',
+    prompt: 'Save the following key facts into my memory: ',
+  },
+];
+
+export function HomeView({
+  boot,
+  navigate,
+  openConversation,
+  startChatWithPrompt,
+  approvals,
+  decideApproval,
+  notify,
+}: ViewProps) {
   const [recent, setRecent] = useState<Conversation[]>([]);
   const [tasks, setTasks] = useState<TaskRow[]>([]);
   const [activity, setActivity] = useState<ActivityRow[]>([]);
   const [integrations, setIntegrations] = useState<IntegrationRow[]>([]);
+  const [automations, setAutomations] = useState<AutomationRow[]>([]);
+  const [voiceStatus, setVoiceStatus] = useState<{ localAvailable?: boolean; openaiConfigured?: boolean } | null>(null);
   const [sync, setSync] = useState<{ queued: number; enabled: boolean } | null>(null);
 
   useEffect(() => {
@@ -28,56 +61,120 @@ export function HomeView({ boot, navigate, notify }: ViewProps) {
     void load<{ configured: IntegrationRow[] }>('/integrations', (data) =>
       setIntegrations(data.configured),
     );
+    void load<{ automations: AutomationRow[] }>('/automations', (data) =>
+      setAutomations(data.automations),
+    );
+    void load<{ local?: { available: boolean }; openai?: boolean }>('/voice/status', (data) =>
+      setVoiceStatus({ localAvailable: data.local?.available, openaiConfigured: data.openai }),
+    );
     void load<{ queued: number; enabled: boolean }>('/sync/status', setSync);
   }, []);
 
   const { snapshot, providers, settings } = boot;
   const provider = providers[0];
-  const active = tasks.filter((task) => ['running', 'planning', 'pending'].includes(task.status));
+  const active = tasks.filter((task) => ['running', 'planning', 'pending', 'awaiting_approval'].includes(task.status));
   const connected = integrations.filter((row) => row.connected);
   const attention = integrations.filter((row) => !row.connected && row.hasCredential);
+  const scheduled = automations.filter((job) => job.enabled);
   const ready = Boolean(provider);
-  const voiceReady = settings.voice.ttsProvider !== 'openai-tts';
+  const voiceSummary =
+    settings.voice.ttsProvider !== 'openai-tts'
+      ? 'system voice ready'
+      : voiceStatus?.openaiConfigured
+        ? 'OpenAI voice ready'
+        : 'voice needs key';
+
+  const greeting = (() => {
+    const hour = new Date().getHours();
+    if (hour < 12) return 'Good morning';
+    if (hour < 18) return 'Good afternoon';
+    return 'Good evening';
+  })();
 
   return (
     <div className="stack" style={{ gap: 16 }}>
       <section className="panel reveal" style={{ padding: 20 }}>
-        <div className="row" style={{ gap: 18, alignItems: 'center' }}>
-          <div className="orb" style={{ width: 54, height: 54 }} aria-hidden="true" />
-          <div className="grow">
-            <div className="row" style={{ gap: 8 }}>
+        <div className="row" style={{ gap: 18, alignItems: 'center', flexWrap: 'wrap' }}>
+          <div className="orb" style={{ width: 52, height: 52 }} aria-hidden="true" />
+          <div className="grow" style={{ minWidth: 200 }}>
+            <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
               <span className="page-title" style={{ fontSize: 17 }}>
-                {ready ? 'KAAL is ready' : 'KAAL needs an AI provider'}
+                {ready ? `${greeting} — KAAL is ready` : 'Connect an AI provider to begin'}
               </span>
-              <span className="badge green">
+              <span className={`badge ${ready ? 'green' : 'amber'}`}>
                 <span className={`dot ${ready ? '' : 'off'}`} />
-                {ready ? 'online' : 'offline'}
+                {ready ? 'online' : 'setup needed'}
               </span>
               {active.length > 0 && (
                 <span className="badge cyan">
                   <span className="pulse-dot" />
-                  {active.length} task{active.length === 1 ? '' : 's'} running
+                  {active.length} active
                 </span>
               )}
             </div>
             <div className="page-sub" style={{ marginTop: 4 }}>
               {provider
                 ? `${provider.name} · ${settings.defaultModel ?? 'automatic routing'} · autonomy ${settings.autonomyLevel}/3`
-                : 'Add a provider in Settings to reason, plan and act.'}
+                : 'Add a provider in Settings or run Setup to reason, plan and act.'}
               {' · '}
-              {voiceReady ? 'voice available' : 'voice needs a key'}
+              {voiceSummary}
+              {voiceStatus?.localAvailable ? ' · local Whisper ready' : ''}
             </div>
           </div>
-          <div className="row" style={{ gap: 6 }}>
+          <div className="row" style={{ gap: 8 }}>
+            <button className="btn" onClick={() => navigate('live')}>
+              <Icon name="live" size={14} /> Live Talk
+            </button>
             <button className="btn primary" onClick={() => navigate('chat')}>
               <Icon name="chat" size={14} /> Ask KAAL
-            </button>
-            <button className="btn" onClick={() => navigate('live')}>
-              <Icon name="live" size={14} /> Talk
             </button>
           </div>
         </div>
       </section>
+
+      {approvals.length > 0 && (
+        <section className="approval-card reveal">
+          <div className="row between" style={{ flexWrap: 'wrap', gap: 10 }}>
+            <div className="row" style={{ gap: 8 }}>
+              <Icon name="alert" size={16} />
+              <span className="approval-card-title">
+                {approvals.length} action{approvals.length === 1 ? '' : 's'} waiting for your approval
+              </span>
+            </div>
+            <div className="row" style={{ gap: 6 }}>
+              <button
+                className="btn small"
+                onClick={() => void decideApproval(approvals[0]!.id, 'deny')}
+              >
+                Deny first
+              </button>
+              <button
+                className="btn primary small"
+                onClick={() => void decideApproval(approvals[0]!.id, 'approve')}
+              >
+                Approve: {approvals[0]!.tool}
+              </button>
+              <button className="btn small" onClick={() => navigate('tasks')}>
+                Review all
+              </button>
+            </div>
+          </div>
+        </section>
+      )}
+
+      <div className="grid cols-4 stagger">
+        {QUICK_ACTIONS.map((item) => (
+          <button
+            key={item.title}
+            type="button"
+            className="quick-action"
+            onClick={() => startChatWithPrompt(item.prompt)}
+          >
+            <span className="quick-action-title">{item.title}</span>
+            <span className="quick-action-sub">{item.sub}</span>
+          </button>
+        ))}
+      </div>
 
       <div className="grid cols-5 stagger">
         <Stat value={snapshot.tools} label="Tools" hint="Agent-callable" />
@@ -95,8 +192,8 @@ export function HomeView({ boot, navigate, notify }: ViewProps) {
         />
         <Stat value={tasks.length} label="Tasks" hint={`${active.length} active`} />
         <Stat
-          value={snapshot.automations}
-          label="Automations"
+          value={scheduled.length}
+          label="Scheduled"
           hint={snapshot.schedulerRunning ? 'scheduler live' : 'scheduler paused'}
         />
       </div>
@@ -122,7 +219,7 @@ export function HomeView({ boot, navigate, notify }: ViewProps) {
                 <button
                   key={task.id}
                   className="list-row"
-                  style={{ cursor: 'pointer' }}
+                  style={{ cursor: 'pointer', textAlign: 'left' }}
                   onClick={() => navigate('tasks')}
                 >
                   <div className={`tl-dot ${task.status === 'failed' ? 'fail' : task.status === 'completed' ? 'ok' : 'run'}`} />
@@ -132,7 +229,7 @@ export function HomeView({ boot, navigate, notify }: ViewProps) {
                       {task.mode} · {task.status} · {formatTime(task.updatedAt)}
                     </div>
                   </div>
-                  <Badge tone={task.status === 'failed' ? 'red' : task.status === 'completed' ? 'green' : 'cyan'}>
+                  <Badge tone={task.status === 'failed' ? 'red' : task.status === 'completed' ? 'green' : task.status === 'awaiting_approval' ? 'amber' : 'cyan'}>
                     {task.status}
                   </Badge>
                 </button>
@@ -185,7 +282,7 @@ export function HomeView({ boot, navigate, notify }: ViewProps) {
       </div>
 
       <div className="grid cols-2">
-        <Panel title="Recent conversations" subtitle="Stored locally" tight>
+        <Panel title="Recent conversations" subtitle="Jump straight back into any thread" tight>
           {recent.length === 0 ? (
             <Empty title="No conversations yet" icon="chat">
               Your first chat will appear here.
@@ -196,8 +293,8 @@ export function HomeView({ boot, navigate, notify }: ViewProps) {
                 <button
                   key={conversation.id}
                   className="list-row"
-                  style={{ cursor: 'pointer' }}
-                  onClick={() => navigate('chat')}
+                  style={{ cursor: 'pointer', textAlign: 'left' }}
+                  onClick={() => openConversation(conversation.id)}
                 >
                   <Icon name="chat" size={15} />
                   <div className="grow">
@@ -245,8 +342,8 @@ export function HomeView({ boot, navigate, notify }: ViewProps) {
         </Panel>
       </div>
 
-      <Panel title="Quick checks" subtitle="Verify the pieces you rely on" tight>
-        <div className="row">
+      <Panel title="System & quick checks" subtitle="Verify sync, scheduler and updates" tight>
+        <div className="row" style={{ flexWrap: 'wrap' }}>
           <button
             className="btn small"
             onClick={() =>
@@ -272,11 +369,14 @@ export function HomeView({ boot, navigate, notify }: ViewProps) {
           >
             <Icon name="upload" size={14} /> Check for updates
           </button>
+          <button className="btn small" onClick={() => navigate('automations')}>
+            <Icon name="automations" size={14} /> {scheduled.length} scheduled
+          </button>
           <span className="hint">
             {sync
               ? `Sync ${sync.enabled ? 'enabled' : 'disabled'} · ${sync.queued} queued.`
               : 'Sync status unavailable.'}{' '}
-            Nothing installs automatically — updates are verified first.
+            Updates are Ed25519-verified before install.
           </span>
         </div>
       </Panel>
