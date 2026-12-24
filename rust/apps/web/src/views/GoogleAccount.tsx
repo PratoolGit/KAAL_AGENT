@@ -449,16 +449,7 @@ export function GoogleAccountView({ notify, refresh }: Pick<ViewProps, 'notify' 
           </div>
         )}
 
-        {connected && (
-          <div className="row" style={{ gap: 6 }}>
-            <div className="grow" />
-            <button className="btn small ghost" onClick={() => setEditingClient((open) => !open)}>
-              {editingClient ? 'Hide client settings' : 'Change OAuth client'}
-            </button>
-          </div>
-        )}
-
-        {configured && !connected && (
+        {configured && (
           <div className="row" style={{ gap: 6 }}>
             <div className="grow" />
             <button className="btn small ghost" onClick={() => setEditingClient((open) => !open)}>
