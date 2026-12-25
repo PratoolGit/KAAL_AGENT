@@ -195,29 +195,34 @@ export function SettingsView({
 
   const selectedKind = kinds.find((kind) => kind.id === form.kind);
 
-  const navItems: { id: typeof section; label: string; icon: string }[] = [
-    { id: 'appearance', label: 'Appearance', icon: 'sun' },
-    { id: 'providers', label: 'AI providers', icon: 'sparkles' },
-    { id: 'routing', label: 'Routing & Sync', icon: 'sliders' },
-    { id: 'voice', label: 'Voice', icon: 'live' },
-    { id: 'about', label: 'Updates & About', icon: 'info' },
+  const navItems: { id: typeof section; label: string; icon: string; group: string }[] = [
+    { id: 'appearance', label: 'Appearance', icon: 'sun', group: 'Workspace' },
+    { id: 'providers', label: 'AI Models & Providers', icon: 'sparkles', group: 'Workspace' },
+    { id: 'routing', label: 'Routing & Sync', icon: 'sliders', group: 'Capabilities' },
+    { id: 'voice', label: 'Voice', icon: 'live', group: 'Capabilities' },
+    { id: 'about', label: 'Updates & About', icon: 'info', group: 'System' },
   ];
 
   return (
     <div className="settings-shell">
       <nav className="settings-nav" aria-label="Settings sections">
-        {navItems.map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            className={`settings-nav-item ${section === item.id ? 'active' : ''}`}
-            aria-current={section === item.id ? 'true' : undefined}
-            onClick={() => setSection(item.id)}
-          >
-            <Icon name={item.icon} size={14} />
-            <span>{item.label}</span>
-          </button>
-        ))}
+        {navItems.map((item, idx) => {
+          const showGroup = idx === 0 || navItems[idx - 1]!.group !== item.group;
+          return (
+            <div key={item.id}>
+              {showGroup && <div className="settings-group-label">{item.group}</div>}
+              <button
+                type="button"
+                className={`settings-nav-item ${section === item.id ? 'active' : ''}`}
+                aria-current={section === item.id ? 'true' : undefined}
+                onClick={() => setSection(item.id)}
+              >
+                <Icon name={item.icon} size={14} />
+                <span>{item.label}</span>
+              </button>
+            </div>
+          );
+        })}
       </nav>
       <div className="stack">
       {section === 'appearance' && (
@@ -249,22 +254,37 @@ export function SettingsView({
           </div>
         }
       >
-        <div className="grid cols-3" style={{ gap: 10 }}>
-          {THEME_CONCEPTS.map((concept) => (
-            <button
-              key={concept.id}
-              type="button"
-              className={`card-select ${themeConcept === concept.id ? 'active' : ''}`}
-              aria-pressed={themeConcept === concept.id}
-              onClick={() => setThemeConcept(concept.id)}
-            >
-              <div className="row between" style={{ marginBottom: 4 }}>
-                <strong style={{ fontSize: 12.5 }}>{concept.name}</strong>
-                <span className="theme-swatch-dot" style={{ background: concept.swatch }} />
-              </div>
-              <div className="list-meta">{concept.desc}</div>
-            </button>
-          ))}
+        <div className="grid cols-3" style={{ gap: 12 }}>
+          {THEME_CONCEPTS.map((concept) => {
+            const bg = concept.id === 'copper' ? '#0c0b09' : '#0b0c10';
+            const rail = concept.id === 'copper' ? '#14120e' : '#11141c';
+            return (
+              <button
+                key={concept.id}
+                type="button"
+                className={`card-select ${themeConcept === concept.id ? 'active' : ''}`}
+                aria-pressed={themeConcept === concept.id}
+                onClick={() => setThemeConcept(concept.id)}
+              >
+                <div className="theme-preview" style={{ background: bg }} aria-hidden="true">
+                  <div className="theme-preview-rail" style={{ background: rail }}>
+                    <span className="theme-preview-bar" style={{ width: '80%' }} />
+                    <span className="theme-preview-bar" style={{ width: '60%', background: concept.swatch }} />
+                    <span className="theme-preview-bar" style={{ width: '70%' }} />
+                  </div>
+                  <div className="theme-preview-body">
+                    <span className="theme-preview-bar" style={{ width: '55%' }} />
+                    <span className="theme-preview-accent" style={{ background: concept.swatch }} />
+                  </div>
+                </div>
+                <div className="row between" style={{ marginBottom: 4 }}>
+                  <strong style={{ fontSize: 12.5 }}>{concept.name}</strong>
+                  <span className="theme-swatch-dot" style={{ background: concept.swatch }} />
+                </div>
+                <div className="list-meta">{concept.desc}</div>
+              </button>
+            );
+          })}
         </div>
       </Panel>
       )}

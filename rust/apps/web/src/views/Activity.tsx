@@ -58,8 +58,46 @@ export function ActivityView({ notify }: ViewProps) {
     );
   }
 
+  const okExec = executions.filter((r) => r.success).length;
+  const failExec = executions.length - okExec;
+
   return (
     <div className="stack">
+      <div className="stat-strip" style={{ gridTemplateColumns: 'repeat(4, minmax(0, 1fr))' }} role="group" aria-label="Activity summary">
+        <button
+          type="button"
+          className={`stat-strip-item ${tab === 'executions' && !failuresOnly ? 'active' : ''}`}
+          onClick={() => { setTab('executions'); setFailuresOnly(false); }}
+        >
+          <span className="stat-strip-label">Executions</span>
+          <span className="stat-strip-value">{executions.length}</span>
+        </button>
+        <button
+          type="button"
+          className={`stat-strip-item ${tab === 'all' && !failuresOnly ? 'active' : ''}`}
+          onClick={() => { setTab('all'); setFailuresOnly(false); }}
+        >
+          <span className="stat-strip-label">Succeeded</span>
+          <span className="stat-strip-value" style={{ color: 'var(--green)' }}>{okExec}</span>
+        </button>
+        <button
+          type="button"
+          className={`stat-strip-item ${failuresOnly ? 'active' : ''}`}
+          onClick={() => setFailuresOnly((cur) => !cur)}
+        >
+          <span className="stat-strip-label">Failed</span>
+          <span className="stat-strip-value" style={{ color: failExec > 0 ? 'var(--red)' : undefined }}>{failExec}</span>
+        </button>
+        <button
+          type="button"
+          className={`stat-strip-item ${tab === 'audit' && !failuresOnly ? 'active' : ''}`}
+          onClick={() => { setTab('audit'); setFailuresOnly(false); }}
+        >
+          <span className="stat-strip-label">Audit events</span>
+          <span className="stat-strip-value">{audit.length}</span>
+        </button>
+      </div>
+
       <div className="row between" style={{ flexWrap: 'wrap', gap: 10 }}>
         <div className="row" style={{ gap: 10, flexWrap: 'wrap', flex: 1 }}>
           <SearchInput
@@ -138,7 +176,7 @@ export function ActivityView({ notify }: ViewProps) {
                 Privileged actions are recorded with their permission category and outcome.
               </Empty>
             ) : (
-              <div className="timeline">
+              <div className="timeline connected">
                 {filteredAudit.map((row) => (
                   <div className="tl-item" key={row.id}>
                     <div className={`tl-dot ${row.outcome === 'ok' ? 'ok' : 'fail'}`}>

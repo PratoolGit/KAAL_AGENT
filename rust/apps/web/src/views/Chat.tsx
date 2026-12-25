@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, streamChat } from '../api';
 import type { AgentRoleRow, ApprovalRow, Conversation, Message } from '../types';
 import type { ViewProps } from '../App';
-import { Badge, Empty, Spinner, formatTime, riskTone } from '../components/ui';
+import { Badge, SearchInput, Spinner, formatTime, riskTone } from '../components/ui';
+import { KaalOrb } from '../components/KaalOrb';
 import { Markdown } from '../components/Markdown';
 import { Icon } from '../icons';
 import { useDictation } from '../voice/useDictation';
@@ -350,50 +351,65 @@ export function ChatView({
   return (
     <div className="chat-layout">
       <aside className="chat-rail">
-        <button className="btn" onClick={() => void newChat()}>
+        <button className="btn primary" onClick={() => void newChat()}>
           <Icon name="plus" size={14} /> New chat
         </button>
-        <input
-          className="input"
-          style={{ marginTop: 8, height: 32, fontSize: 12 }}
-          placeholder="Filter conversations…"
-          value={convSearch}
-          onChange={(event) => setConvSearch(event.target.value)}
-          aria-label="Filter conversations"
-        />
-        <div className="list" style={{ marginTop: 8 }}>
-          {visibleConversations.map((conversation) => (
-            <div
-              key={conversation.id}
-              className={`list-row ${conversation.id === activeId ? 'selected' : ''}`}
-              onClick={() => setActiveId(conversation.id)}
-            >
-              <div className="grow">
-                <div className="list-title">{conversation.title}</div>
-                <div className="list-meta">{formatTime(conversation.updatedAt)}</div>
-              </div>
-              <button
-                className="icon-btn"
-                style={{ width: 26, height: 26 }}
-                aria-label="Delete conversation"
-                onClick={(event) => {
-                  event.stopPropagation();
-                  void remove(conversation.id);
-                }}
-              >
-                <Icon name="trash" size={13} />
-              </button>
+        <div style={{ marginTop: 10 }}>
+          <SearchInput
+            value={convSearch}
+            onChange={setConvSearch}
+            placeholder="Filter threads…"
+            ariaLabel="Filter conversations"
+            className="full"
+          />
+        </div>
+        <div className="chat-rail-head">
+          <span>Conversations</span>
+          <span>{visibleConversations.length}</span>
+        </div>
+        <div className="list">
+          {visibleConversations.length === 0 ? (
+            <div className="hint" style={{ padding: '12px 8px' }}>
+              {convSearch ? 'No matching threads.' : 'No threads yet.'}
             </div>
-          ))}
+          ) : (
+            visibleConversations.map((conversation) => (
+              <div
+                key={conversation.id}
+                className={`list-row ${conversation.id === activeId ? 'selected' : ''}`}
+                onClick={() => setActiveId(conversation.id)}
+              >
+                <div className="grow">
+                  <div className="list-title">{conversation.title}</div>
+                  <div className="list-meta">{formatTime(conversation.updatedAt)}</div>
+                </div>
+                <button
+                  className="icon-btn"
+                  style={{ width: 26, height: 26 }}
+                  aria-label="Delete conversation"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    void remove(conversation.id);
+                  }}
+                >
+                  <Icon name="trash" size={13} />
+                </button>
+              </div>
+            ))
+          )}
         </div>
       </aside>
 
       <div className="chat-main">
         {messages.length > 0 && (
           <div className="chat-topbar">
-            <span className="muted small truncate">
-              {conversations.find((c) => c.id === activeId)?.title ?? 'Conversation'}
-            </span>
+            <div className="row" style={{ gap: 8, minWidth: 0 }}>
+              <Icon name="chat" size={14} />
+              <span className="small truncate" style={{ fontWeight: 560, color: 'var(--text-strong)' }}>
+                {conversations.find((c) => c.id === activeId)?.title ?? 'Conversation'}
+              </span>
+              <Badge>{messages.length} msg</Badge>
+            </div>
             <button
               className="btn small ghost"
               onClick={exportMarkdown}
@@ -406,11 +422,38 @@ export function ChatView({
 
         <div className="chat-scroll" ref={scrollRef}>
           {messages.length === 0 && !pending && (
-            <div style={{ margin: 'auto', width: '100%', maxWidth: 620 }}>
-              <Empty icon="sparkles" title="Ask KAAL to do something">
-                Describe the outcome you want. In Execute mode KAAL plans, calls tools, verifies the
-                result and asks before sensitive actions.
-              </Empty>
+            <div className="chat-hero reveal">
+              <KaalOrb size={62} phase="idle" />
+              <div>
+                <h2>What are we working on?</h2>
+                <p>
+                  Ask a question, plan a workflow, or switch to Execute mode so KAAL can run tools
+                  and verify results — always checking before sensitive actions.
+                </p>
+              </div>
+              <div className="starter-grid">
+                {[
+                  { icon: 'terminal', title: 'Inspect & debug', desc: 'Walk through code, logs, or failing tests', prompt: 'Help me debug ' },
+                  { icon: 'layers', title: 'Draft a plan', desc: 'Structure an engineering or project roadmap', prompt: 'Create a detailed implementation plan for ' },
+                  { icon: 'globe', title: 'Research topic', desc: 'Gather options, pros, cons, and next steps', prompt: 'Research and summarize the key trade-offs for ' },
+                  { icon: 'automations', title: 'Build a workflow', desc: 'Turn a recurring chore into an automation', prompt: 'Suggest an automation workflow for ' },
+                ].map((card) => (
+                  <button
+                    key={card.title}
+                    type="button"
+                    className="starter-card"
+                    onClick={() => setDraft(card.prompt)}
+                  >
+                    <span className="starter-icon" aria-hidden="true">
+                      <Icon name={card.icon} size={14} />
+                    </span>
+                    <span className="grow" style={{ minWidth: 0 }}>
+                      <span className="starter-title" style={{ display: 'block' }}>{card.title}</span>
+                      <span className="starter-desc" style={{ display: 'block' }}>{card.desc}</span>
+                    </span>
+                  </button>
+                ))}
+              </div>
             </div>
           )}
 
@@ -424,6 +467,12 @@ export function ChatView({
                 )}
               </div>
               <div style={{ minWidth: 0, maxWidth: 'min(760px, 100%)' }}>
+                {message.role === 'assistant' && (
+                  <div className="msg-role-line">
+                    <span>KAAL</span>
+                    {message.model && <Badge tone="violet">{message.model}</Badge>}
+                  </div>
+                )}
                 <div className="bubble">
                   {message.role === 'assistant' ? (
                     <Markdown content={message.content} />
@@ -432,7 +481,6 @@ export function ChatView({
                   )}
                 </div>
                 <div className="msg-meta">
-                  {message.model && <Badge tone="violet">{message.model}</Badge>}
                   <span>{formatTime(message.createdAt)}</span>
                   {message.status !== 'complete' && <Badge tone="amber">{message.status}</Badge>}
                   {message.role === 'assistant' && playback.activeId === message.id && playback.state === 'loading' && (
@@ -582,7 +630,8 @@ export function ChatView({
                   {pending.tools.length > 0 && (
                     <div style={{ marginTop: 8 }}>
                       {pending.tools.map((tool, index) => (
-                        <span className="tool-chip" key={`${tool.name}-${index}`}>
+                        <span className="tool-chip live" key={`${tool.name}-${index}`}>
+                          <span className="pulse-dot" style={{ width: 5, height: 5 }} />
                           <Icon name="mcp" size={11} /> {tool.name}
                         </span>
                       ))}
@@ -716,12 +765,15 @@ export function ChatView({
               {busy && <Spinner />}
             </div>
           </div>
-          <div className="row" style={{ marginTop: 8 }}>
+          <div className="composer-meta-row">
             <span className="hint">
               {boot.settings.routingMode === 'automatic'
                 ? 'Automatic routing picks the best model for each request.'
                 : `Routing: ${boot.settings.routingMode}.`}{' '}
               Tool calls respect your permission rules.
+            </span>
+            <span className="hint" style={{ whiteSpace: 'nowrap' }}>
+              <kbd className="kbd">↵</kbd> send · <kbd className="kbd">⇧↵</kbd> line
             </span>
           </div>
         </div>

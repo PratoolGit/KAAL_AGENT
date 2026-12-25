@@ -83,6 +83,33 @@ export function IntegrationsView({ notify, refresh }: ViewProps) {
   }, [load, notify]);
 
   const [search, setSearch] = useState('');
+  const [category, setCategory] = useState<'all' | 'oauth' | 'developer' | 'databases' | 'messaging'>('all');
+
+  const kindIcon = (kind: string) => {
+    switch (kind) {
+      case 'github':
+        return 'terminal';
+      case 'mongodb':
+      case 'postgresql':
+        return 'database';
+      case 'whatsapp':
+        return 'chat';
+      case 'onedrive':
+      case 'dropbox':
+        return 'layers';
+      case 'rest_api':
+        return 'globe';
+      default:
+        return 'integrations';
+    }
+  };
+
+  const kindCategory = (kind: string): 'oauth' | 'developer' | 'databases' | 'messaging' => {
+    if (OAUTH_KINDS.has(kind)) return 'oauth';
+    if (kind === 'mongodb' || kind === 'postgresql') return 'databases';
+    if (kind === 'whatsapp') return 'messaging';
+    return 'developer';
+  };
 
   // While a sign-in window is open, poll the backend directly so we never read stale state.
   useEffect(() => {
@@ -235,6 +262,7 @@ export function IntegrationsView({ notify, refresh }: ViewProps) {
   const visibleCatalog = catalog.filter(
     (entry) =>
       !GOOGLE_KINDS.has(entry.kind) &&
+      (category === 'all' || kindCategory(entry.kind) === category) &&
       (!q ||
         entry.name.toLowerCase().includes(q) ||
         entry.description.toLowerCase().includes(q) ||
@@ -242,18 +270,35 @@ export function IntegrationsView({ notify, refresh }: ViewProps) {
   );
   const visibleConfigured = configured.filter((row) => !GOOGLE_KINDS.has(row.kind));
 
+  const connectedCount = configured.filter((r) => r.status === 'connected').length;
+  const errorCount = configured.filter((r) => r.status === 'error').length;
+  const disconnectedCount = configured.filter((r) => r.status === 'disconnected').length;
+  const actionCount = configured.reduce((sum, row) => sum + row.actions.length, 0);
+
   return (
     <div className="stack">
       <GoogleAccountView notify={notify} refresh={refresh} />
 
-      <div className="grid cols-4 stagger">
-        <ConnectedStat rows={configured} status="connected" label="Connected" />
-        <ConnectedStat rows={configured} status="error" label="Needs attention" />
-        <ConnectedStat rows={configured} status="disconnected" label="Disconnected" />
-        <div className="stat">
-          <div className="stat-value">{configured.reduce((sum, row) => sum + row.actions.length, 0)}</div>
-          <div className="stat-label">Agent actions</div>
-          <div className="stat-hint">Only verified connections expose tools.</div>
+      <div className="stat-strip" style={{ gridTemplateColumns: 'repeat(4, minmax(0, 1fr))' }}>
+        <div className="stat-strip-item" style={{ cursor: 'default' }}>
+          <span className="stat-strip-label">Connected</span>
+          <span className="stat-strip-value" style={{ color: connectedCount > 0 ? 'var(--green)' : undefined }}>
+            {connectedCount}
+          </span>
+        </div>
+        <div className="stat-strip-item" style={{ cursor: 'default' }}>
+          <span className="stat-strip-label">Needs attention</span>
+          <span className="stat-strip-value" style={{ color: errorCount > 0 ? 'var(--red)' : undefined }}>
+            {errorCount}
+          </span>
+        </div>
+        <div className="stat-strip-item" style={{ cursor: 'default' }}>
+          <span className="stat-strip-label">Disconnected</span>
+          <span className="stat-strip-value">{disconnectedCount}</span>
+        </div>
+        <div className="stat-strip-item" style={{ cursor: 'default' }}>
+          <span className="stat-strip-label">Agent actions</span>
+          <span className="stat-strip-value">{actionCount}</span>
         </div>
       </div>
 
@@ -271,7 +316,7 @@ export function IntegrationsView({ notify, refresh }: ViewProps) {
               >
                 <div className="integration-head">
                   <div className="icon-tile">
-                    <Icon name="integrations" size={15} />
+                    <Icon name={kindIcon(row.kind)} size={15} />
                   </div>
                   <div className="grow">
                     <div className="list-title">{row.name}</div>
@@ -342,7 +387,7 @@ export function IntegrationsView({ notify, refresh }: ViewProps) {
       )}
 
       <Panel
-        title="Catalog"
+        title="Marketplace catalog"
         subtitle="Each connection is verified against the provider's own endpoint"
         actions={
           <SearchInput
@@ -354,8 +399,31 @@ export function IntegrationsView({ notify, refresh }: ViewProps) {
         }
         tight
       >
+        <div className="cat-tabs" style={{ marginBottom: 14 }} role="tablist" aria-label="Integration categories">
+          {(
+            [
+              { id: 'all', label: 'All' },
+              { id: 'oauth', label: 'OAuth / Cloud' },
+              { id: 'developer', label: 'Developer & API' },
+              { id: 'databases', label: 'Databases' },
+              { id: 'messaging', label: 'Messaging' },
+            ] as const
+          ).map((tabItem) => (
+            <button
+              key={tabItem.id}
+              type="button"
+              role="tab"
+              aria-selected={category === tabItem.id}
+              className={`cat-tab ${category === tabItem.id ? 'active' : ''}`}
+              onClick={() => setCategory(tabItem.id)}
+            >
+              {tabItem.label}
+            </button>
+          ))}
+        </div>
+
         {visibleCatalog.length === 0 ? (
-          <Empty title="Loading connectors" icon="integrations" />
+          <Empty title={catalog.length === 0 ? 'Loading connectors' : 'No matching connectors'} icon="integrations" />
         ) : (
           <div className="grid cols-3 stagger">
             {visibleCatalog.map((entry) => {
@@ -366,7 +434,7 @@ export function IntegrationsView({ notify, refresh }: ViewProps) {
                 <article className="integration-card" key={entry.kind}>
                   <div className="integration-head">
                     <div className="icon-tile">
-                      <Icon name={connected ? 'check' : 'integrations'} size={15} />
+                      <Icon name={connected ? 'check' : kindIcon(entry.kind)} size={15} />
                     </div>
                     <div className="grow">
                       <div className="list-title">{entry.name}</div>
@@ -536,24 +604,6 @@ export function IntegrationsView({ notify, refresh }: ViewProps) {
           </div>
         </Modal>
       )}
-    </div>
-  );
-}
-
-function ConnectedStat({
-  rows,
-  status,
-  label,
-}: {
-  rows: IntegrationRow[];
-  status: string;
-  label: string;
-}) {
-  const count = rows.filter((row) => row.status === status).length;
-  return (
-    <div className="stat">
-      <div className="stat-value">{count}</div>
-      <div className="stat-label">{label}</div>
     </div>
   );
 }

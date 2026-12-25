@@ -8,20 +8,20 @@ export const THEME_CONCEPTS: { id: ThemeConcept; name: string; swatch: string; d
   {
     id: 'obsidian',
     name: 'Nocturne',
-    swatch: '#7c8cff',
-    desc: 'Monochrome zinc surfaces, crisp white CTA, periwinkle presence orb',
+    swatch: '#7c6cff',
+    desc: 'Deep obsidian surfaces, crisp high-contrast CTA, electric violet-cyan accent',
   },
   {
     id: 'quartz',
     name: 'Nocturne Sky',
     swatch: '#38bdf8',
-    desc: 'Monochrome zinc surfaces with a cool sky and teal presence orb',
+    desc: 'Obsidian surfaces with icy sky blue and cool teal highlights',
   },
   {
     id: 'copper',
     name: 'Nocturne Warm',
     swatch: '#e5a95e',
-    desc: 'Deep carbon surfaces with a restrained warm amber presence orb',
+    desc: 'Warm carbon surfaces with restrained titanium amber highlights',
   },
 ];
 

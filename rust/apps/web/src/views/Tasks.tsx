@@ -102,8 +102,37 @@ export function TasksView({ notify, approvals, decideApproval, startChatWithProm
     }
   };
 
+  const counts = useMemo(() => {
+    const running = tasks.filter((t) => ['running', 'planning', 'pending'].includes(t.status)).length;
+    const awaiting = tasks.filter((t) => t.status === 'awaiting_approval').length;
+    const completed = tasks.filter((t) => t.status === 'completed').length;
+    const failed = tasks.filter((t) => t.status === 'failed' || t.status === 'cancelled').length;
+    return { all: tasks.length, running, awaiting_approval: awaiting, completed, failed };
+  }, [tasks]);
+
   return (
     <div className="stack">
+      <div className="stat-strip" role="group" aria-label="Task summary">
+        {[
+          { key: 'all', label: 'Total', value: counts.all },
+          { key: 'running', label: 'Running', value: counts.running },
+          { key: 'awaiting_approval', label: 'Approvals', value: counts.awaiting_approval },
+          { key: 'completed', label: 'Completed', value: counts.completed },
+          { key: 'failed', label: 'Failed', value: counts.failed },
+        ].map((item) => (
+          <button
+            key={item.key}
+            type="button"
+            className={`stat-strip-item ${statusFilter === item.key ? 'active' : ''}`}
+            aria-pressed={statusFilter === item.key}
+            onClick={() => setStatusFilter(item.key)}
+          >
+            <span className="stat-strip-label">{item.label}</span>
+            <span className="stat-strip-value">{item.value}</span>
+          </button>
+        ))}
+      </div>
+
       <div className="row between" style={{ flexWrap: 'wrap', gap: 10 }}>
         <SearchInput
           value={query}
@@ -224,7 +253,7 @@ export function TasksView({ notify, approvals, decideApproval, startChatWithProm
                   </div>
                 </div>
               ))}
-              <div className="timeline">
+              <div className="timeline connected">
                 {steps.length === 0 && <div className="hint">No steps recorded for this task.</div>}
                 {steps.map((step) => (
                   <div className="tl-item" key={step.id}>

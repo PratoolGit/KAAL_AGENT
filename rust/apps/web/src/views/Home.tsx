@@ -7,10 +7,42 @@ import { KaalOrb } from '../components/KaalOrb';
 import { Icon } from '../icons';
 
 const PROMPTS = [
-  { label: 'Summarize unread emails', text: 'Check my recent emails and summarize urgent messages and action items.', mode: 'execute' as const },
-  { label: 'Compare options', text: 'Research and compare the best options for ', mode: 'ask' as const },
-  { label: 'Plan a roadmap', text: 'Create a structured step-by-step plan for ', mode: 'plan' as const },
-  { label: 'Review active tasks', text: 'Summarize my recent tasks, failures, and recommended next steps.', mode: 'execute' as const },
+  {
+    icon: 'globe',
+    label: 'Summarize unread emails',
+    desc: 'Scan inbox for urgent messages & action items',
+    text: 'Check my recent emails and summarize urgent messages and action items.',
+    mode: 'execute' as const,
+  },
+  {
+    icon: 'sparkles',
+    label: 'Research & compare',
+    desc: 'Synthesize options with clear trade-offs',
+    text: 'Research and compare the best options for ',
+    mode: 'ask' as const,
+  },
+  {
+    icon: 'layers',
+    label: 'Plan a roadmap',
+    desc: 'Break a complex goal into executable phases',
+    text: 'Create a structured step-by-step plan for ',
+    mode: 'plan' as const,
+  },
+  {
+    icon: 'tasks',
+    label: 'Review active tasks',
+    desc: 'Audit recent runs, errors & next actions',
+    text: 'Summarize my recent tasks, failures, and recommended next steps.',
+    mode: 'execute' as const,
+  },
+];
+
+const QUICK_LAUNCH = [
+  { key: 'chat' as const, label: 'AI Workspace', icon: 'chat' },
+  { key: 'live' as const, label: 'Live Talk', icon: 'live' },
+  { key: 'automations' as const, label: 'Automations', icon: 'automations' },
+  { key: 'integrations' as const, label: 'Integrations', icon: 'integrations' },
+  { key: 'memory' as const, label: 'Memory', icon: 'memory' },
 ];
 
 export function HomeView({
@@ -78,20 +110,24 @@ export function HomeView({
   };
 
   return (
-    <div className="stack" style={{ gap: 0 }}>
+    <div className="home-shell">
       <section className="home-center reveal">
-        <KaalOrb size={72} phase={activeTasks.length > 0 ? 'thinking' : 'idle'} />
+        <div className="home-badge-pill">
+          <span className={`dot ${ready ? '' : 'warn'}`} />
+          <span>
+            {ready
+              ? `${providers.length} provider${providers.length === 1 ? '' : 's'} · ${boot.snapshot.tools} tools ready`
+              : 'Connect a provider to unlock AI'}
+          </span>
+        </div>
+
+        <KaalOrb size={76} phase={activeTasks.length > 0 ? 'thinking' : 'idle'} />
 
         <div className="home-hero-copy">
           <h1 className="home-greeting">
             {ready ? `${greeting} What should we do?` : 'Connect an AI provider to begin.'}
           </h1>
           <div className="home-status-line">
-            <span className="row" style={{ gap: 5 }}>
-              <span className={`dot ${ready ? '' : 'warn'}`} />
-              {ready ? `${providers.length} provider${providers.length === 1 ? '' : 's'} ready` : 'No provider connected'}
-            </span>
-            <span className="dim">·</span>
             <span>{connected.length} integration{connected.length === 1 ? '' : 's'}</span>
             <span className="dim">·</span>
             <span>
@@ -105,6 +141,12 @@ export function HomeView({
               <>
                 <span className="dim">·</span>
                 <span>{scheduled.length} scheduled</span>
+              </>
+            )}
+            {activeTasks.length > 0 && (
+              <>
+                <span className="dim">·</span>
+                <span style={{ color: 'var(--cyan)' }}>{activeTasks.length} running</span>
               </>
             )}
           </div>
@@ -154,6 +196,9 @@ export function HomeView({
               <Icon name="agents" size={13} /> Agents
             </button>
             <div className="spacer" />
+            <span className="hint hide-sm" style={{ fontSize: 11, marginRight: 4 }}>
+              <kbd className="kbd">↵</kbd> run
+            </span>
             <button
               type="button"
               className="btn primary small"
@@ -165,12 +210,12 @@ export function HomeView({
           </div>
         </div>
 
-        <div className="home-prompts">
+        <div className="starter-grid">
           {PROMPTS.map((item) => (
             <button
               key={item.label}
               type="button"
-              className="prompt-pill"
+              className="starter-card"
               onClick={() => {
                 if (item.text.endsWith(' ')) {
                   setCommand(item.text);
@@ -180,7 +225,13 @@ export function HomeView({
                 }
               }}
             >
-              {item.label}
+              <span className="starter-icon" aria-hidden="true">
+                <Icon name={item.icon} size={14} />
+              </span>
+              <span className="grow" style={{ minWidth: 0 }}>
+                <span className="starter-title" style={{ display: 'block' }}>{item.label}</span>
+                <span className="starter-desc" style={{ display: 'block' }}>{item.desc}</span>
+              </span>
             </button>
           ))}
         </div>
@@ -211,6 +262,24 @@ export function HomeView({
             </div>
           </div>
         )}
+      </section>
+
+      <section className="home-quick-wrap" aria-label="Quick launch">
+        <div className="quick-launch-grid">
+          {QUICK_LAUNCH.map((item) => (
+            <button
+              key={item.key}
+              type="button"
+              className="quick-tile"
+              onClick={() => navigate(item.key)}
+            >
+              <Icon name={item.icon} size={14} />
+              <span className="truncate">{item.label}</span>
+              <span className="spacer" />
+              <Icon name="chevronRight" size={12} />
+            </button>
+          ))}
+        </div>
       </section>
 
       {/* Clean hairline 3-column workspace summary (zero box soup) */}

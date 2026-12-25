@@ -219,7 +219,7 @@ export default function App() {
     void refreshApprovals();
   }, [drawerOpen, boot, refreshApprovals]);
 
-  // Global shortcuts: Ctrl/Cmd+K for command palette, Ctrl/Cmd+B for sidebar.
+  // Global shortcuts: Ctrl/Cmd+K for command palette, Ctrl/Cmd+B for sidebar, Ctrl/Cmd+N for new chat.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
@@ -228,6 +228,14 @@ export default function App() {
       } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'b') {
         event.preventDefault();
         toggleSidebar();
+      } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'n') {
+        event.preventDefault();
+        setInitialChatPrompt('');
+        setInitialConversationId(null);
+        setInitialChatMode(null);
+        setInitialAutoSend(false);
+        setView('chat');
+        setMobileNavOpen(false);
       } else if (event.key === 'Escape' && drawerOpen) {
         setDrawerOpen(false);
       }
@@ -418,6 +426,18 @@ export default function App() {
           )}
         </div>
 
+        <button
+          type="button"
+          className="sidebar-new-chat"
+          onClick={() => startChatWithPrompt('')}
+          title="New chat (Ctrl+N)"
+          aria-label="New chat"
+        >
+          <Icon name="plus" size={14} />
+          <span className="sidebar-new-chat-label">New chat</span>
+          <kbd className="kbd">Ctrl N</kbd>
+        </button>
+
         <nav className="nav" aria-label="Main navigation">
           {NAV_GROUPS.map((group) => (
             <div className="nav-section" key={group}>
@@ -448,32 +468,45 @@ export default function App() {
         </nav>
 
         <div className="sidebar-footer">
-          <div className="status-card">
-            <div className="status-row">
-              <span className={`dot ${providerCount ? '' : 'off'}`} />
-              Providers
-              <strong>{providerCount}</strong>
+          <button
+            type="button"
+            className="core-capsule"
+            onClick={() => navigate('settings')}
+            title="View providers, routing & system settings"
+          >
+            <div className="core-capsule-head">
+              <span className={`dot ${providerCount ? '' : 'warn'}`} />
+              <span>{providerCount ? 'Core ready' : 'Setup needed'}</span>
+              <span className="spacer" />
+              <span className="dim" style={{ fontSize: 10 }}>
+                v{boot.snapshot.version}
+              </span>
             </div>
-            <div className="status-row">
-              <span className="dot" />
-              Tools
-              <strong>{boot.snapshot.tools}</strong>
+            <div className="core-capsule-meta">
+              <div className="core-metric">
+                <strong>{providerCount}</strong>
+                <span>Providers</span>
+              </div>
+              <div className="core-metric">
+                <strong>{boot.snapshot.tools}</strong>
+                <span>Tools</span>
+              </div>
+              <div className="core-metric">
+                <strong>{boot.snapshot.schedulerRunning ? 'Live' : 'Paused'}</strong>
+                <span>Scheduler</span>
+              </div>
             </div>
-            <div className="status-row">
-              <span className={`dot ${boot.snapshot.schedulerRunning ? '' : 'warn'}`} />
-              Scheduler
-              <strong>{boot.snapshot.schedulerRunning ? 'live' : 'paused'}</strong>
-            </div>
-          </div>
-          <div className="status-row small dim" style={{ padding: '0 8px' }}>
-            v{boot.snapshot.version} · {boot.snapshot.platform}
+          </button>
+          <div className="row between small dim" style={{ padding: '0 4px', fontSize: 10.5 }}>
+            <span>{boot.snapshot.platform}</span>
+            <span>Local-first</span>
           </div>
         </div>
       </aside>
 
       <main className="main">
         <header className="topbar">
-          <div className="row" style={{ gap: 8 }}>
+          <div className="topbar-crumb">
             <button
               className="icon-btn mobile-menu-btn"
               aria-label="Open navigation"
@@ -491,10 +524,12 @@ export default function App() {
                 <Icon name="panelLeft" size={15} />
               </button>
             )}
-            <div className="row" style={{ gap: 8 }}>
-              <span className="page-title">{current.title}</span>
-              <span className="page-sub">{current.sub}</span>
-            </div>
+            <span className="topbar-icon" aria-hidden="true">
+              <Icon name={current.icon} size={13} />
+            </span>
+            <span className="page-title">{current.title}</span>
+            <span className="dim" aria-hidden="true">·</span>
+            <span className="page-sub">{current.sub}</span>
           </div>
           <div className="topbar-actions">
             <button
@@ -536,9 +571,11 @@ export default function App() {
                 Setup
               </button>
             ) : (
-              <span className="status-indicator" title={`Model: ${activeModel}`}>
+              <span className="status-indicator" title={`Active model: ${activeModel}`}>
                 <span className="dot" />
-                Online
+                <span className="truncate" style={{ maxWidth: 120 }}>
+                  {activeModel}
+                </span>
               </span>
             )}
           </div>

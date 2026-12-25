@@ -108,30 +108,48 @@ export function CommandPalette({
               <span className="muted small">No matching commands for “{query}”.</span>
             </div>
           ) : (
-            filtered.map((item, idx) => (
-              <button
-                key={item.id}
-                type="button"
-                role="option"
-                aria-selected={idx === selected}
-                className={`cmdk-item ${idx === selected ? 'selected' : ''}`}
-                onMouseEnter={() => setSelected(idx)}
-                onClick={() => {
-                  onClose();
-                  item.run();
-                }}
-              >
-                <span className="cmdk-icon">
-                  <Icon name={item.icon} size={15} />
-                </span>
-                <span className="grow" style={{ textAlign: 'left' }}>
-                  <span className="cmdk-label">{item.label}</span>
-                  {item.hint && <span className="cmdk-hint">{item.hint}</span>}
-                </span>
-                <span className="cmdk-group">{item.group}</span>
-              </button>
-            ))
+            filtered.map((item, idx) => {
+              const showGroup = idx === 0 || filtered[idx - 1]!.group !== item.group;
+              return (
+                <div key={item.id}>
+                  {showGroup && <div className="cmdk-group-head">{item.group}</div>}
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={idx === selected}
+                    className={`cmdk-item ${idx === selected ? 'selected' : ''}`}
+                    onMouseEnter={() => setSelected(idx)}
+                    onClick={() => {
+                      onClose();
+                      item.run();
+                    }}
+                  >
+                    <span className="cmdk-icon">
+                      <Icon name={item.icon} size={15} />
+                    </span>
+                    <span className="grow" style={{ textAlign: 'left', minWidth: 0 }}>
+                      <span className="cmdk-label truncate">{item.label}</span>
+                      {item.hint && <span className="cmdk-hint truncate">{item.hint}</span>}
+                    </span>
+                    {idx === selected && <kbd className="kbd">↵</kbd>}
+                  </button>
+                </div>
+              );
+            })
           )}
+        </div>
+        <div className="cmdk-footer">
+          <span>
+            <kbd className="kbd">↑</kbd> <kbd className="kbd">↓</kbd> Navigate
+          </span>
+          <span>
+            <kbd className="kbd">↵</kbd> Open
+          </span>
+          <span>
+            <kbd className="kbd">Esc</kbd> Close
+          </span>
+          <span className="spacer" />
+          <span className="dim">{filtered.length} commands</span>
         </div>
       </div>
     </div>

@@ -142,47 +142,74 @@ export function AutomationsView({ notify, refresh }: ViewProps) {
             Schedule a cron job or react to an event. Each run records its steps, output and errors.
           </Empty>
         ) : (
-          <div className="list">
+          <div>
             {jobs.map((job) => (
-              <div className="stack" key={job.id} style={{ gap: 8 }}>
-                <div className="list-row">
-                  <div className="grow">
-                    <div className="list-title">{job.name}</div>
-                    <div className="list-meta">
-                      {describe(job)} · next {formatTime(job.nextRunAt)} · last{' '}
-                      {job.lastStatus ?? 'never'}
+              <div className="wf-row" key={job.id}>
+                <div className="row between" style={{ gap: 10, flexWrap: 'wrap' }}>
+                  <div className="grow" style={{ minWidth: 0 }}>
+                    <div className="row" style={{ gap: 8 }}>
+                      <span className={`dot ${job.enabled ? '' : 'warn'}`} />
+                      <span className="list-title">{job.name}</span>
+                      <Badge tone={job.enabled ? 'green' : 'amber'}>
+                        {job.enabled ? 'enabled' : 'paused'}
+                      </Badge>
+                    </div>
+                    <div className="list-meta" style={{ marginLeft: 14 }}>
+                      next {formatTime(job.nextRunAt)} · last {job.lastStatus ?? 'never'}
                     </div>
                   </div>
-                  <Badge tone={job.enabled ? 'green' : 'amber'}>
-                    {job.enabled ? 'enabled' : 'paused'}
-                  </Badge>
-                  <button className="btn small" onClick={() => void runNow(job)}>
-                    <Icon name="play" size={12} /> Run
-                  </button>
-                  <button className="btn small" onClick={() => void history(job)}>
-                    History
-                  </button>
-                  <button className="icon-btn" aria-label="Delete automation" onClick={() => void remove(job)}>
-                    <Icon name="trash" size={13} />
-                  </button>
+                  <div className="row" style={{ gap: 6 }}>
+                    <button className="btn small" onClick={() => void runNow(job)}>
+                      <Icon name="play" size={12} /> Run
+                    </button>
+                    <button className="btn small ghost" onClick={() => void history(job)}>
+                      <Icon name="clock" size={12} /> History
+                    </button>
+                    <button className="icon-btn" aria-label="Delete automation" onClick={() => void remove(job)}>
+                      <Icon name="trash" size={13} />
+                    </button>
+                  </div>
+                </div>
+                <div className="wf-chain" style={{ marginLeft: 14 }}>
+                  <span className="wf-node trigger mono">
+                    <Icon name={job.trigger.type === 'schedule' ? 'clock' : job.trigger.type === 'event' ? 'activity' : 'play'} size={11} />
+                    {describe(job)}
+                  </span>
+                  {job.steps.slice(0, 4).map((s) => (
+                    <span key={s.id} style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                      <span className="wf-arrow" aria-hidden="true">→</span>
+                      <span className="wf-node mono">
+                        <Icon name="mcp" size={11} />
+                        {s.tool}
+                      </span>
+                    </span>
+                  ))}
+                  {job.steps.length > 4 && (
+                    <span className="chip">+{job.steps.length - 4} more</span>
+                  )}
                 </div>
                 {runs[job.id] && (
-                  <div className="list" style={{ marginLeft: 14 }}>
+                  <div className="timeline connected" style={{ marginLeft: 14, marginTop: 6 }}>
                     {runs[job.id].length === 0 ? (
                       <span className="hint">No runs recorded.</span>
                     ) : (
                       runs[job.id].map((run) => (
-                        <div className="list-row" key={run.id}>
-                          <Badge tone={run.status === 'succeeded' ? 'green' : 'red'}>
-                            {run.status}
-                          </Badge>
-                          <div className="grow">
-                            <div className="list-meta">
-                              {formatTime(run.startedAt)} → {formatTime(run.finishedAt)}
+                        <div className="tl-item" key={run.id}>
+                          <div className={`tl-dot ${run.status === 'succeeded' ? 'ok' : 'fail'}`}>
+                            <Icon name={run.status === 'succeeded' ? 'check' : 'x'} size={10} />
+                          </div>
+                          <div className="grow" style={{ minWidth: 0 }}>
+                            <div className="row" style={{ gap: 8 }}>
+                              <Badge tone={run.status === 'succeeded' ? 'green' : 'red'}>
+                                {run.status}
+                              </Badge>
+                              <span className="hint">
+                                {formatTime(run.startedAt)} → {formatTime(run.finishedAt)}
+                              </span>
                             </div>
-                            <div className="list-title" style={{ fontWeight: 400 }}>
-                              {run.error ?? run.output ?? ''}
-                            </div>
+                            {(run.error ?? run.output) && (
+                              <div className="tl-body mono">{run.error ?? run.output}</div>
+                            )}
                           </div>
                         </div>
                       ))
