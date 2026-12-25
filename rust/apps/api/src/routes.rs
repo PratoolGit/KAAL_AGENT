@@ -2055,7 +2055,15 @@ async fn synthesize_with_fallback(
             key,
             "gpt-4o-mini-tts",
         );
-        match tts.synthesize(text, voice, rate).await {
+        let openai_voice = voice.and_then(|v| {
+            const KNOWN: &[&str] = &[
+                "alloy", "ash", "coral", "echo", "fable", "nova", "onyx", "sage", "shimmer",
+                "ballad", "verse",
+            ];
+            let lower = v.trim().to_ascii_lowercase();
+            KNOWN.iter().copied().find(|name| *name == lower)
+        });
+        match tts.synthesize(text, openai_voice, rate).await {
             Ok(clip) => return Ok((clip, "openai-tts")),
             Err(error) => {
                 tracing::warn!("OpenAI TTS failed, trying local fallback: {error}");

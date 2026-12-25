@@ -17,6 +17,7 @@ export function SettingsView({
   boot,
   refresh,
   notify,
+  navigate,
   openWizard,
   themeConcept,
   setThemeConcept,
@@ -38,7 +39,9 @@ export function SettingsView({
   const [dailyBudget, setDailyBudget] = useState(String(boot.settings.dailyBudgetUsd));
   const [maxContext, setMaxContext] = useState(String(boot.settings.maxContextTokens));
   const [localSttBinary, setLocalSttBinary] = useState(boot.settings.voice.localSttBinary ?? '');
-  const [section, setSection] = useState<'appearance' | 'providers' | 'routing' | 'voice' | 'about'>('appearance');
+  const [section, setSection] = useState<
+    'general' | 'appearance' | 'providers' | 'routing' | 'voice' | 'memory' | 'automation' | 'privacy' | 'about'
+  >('general');
   const [localSttModel, setLocalSttModel] = useState(boot.settings.voice.localSttModel ?? '');
   const playback = useVoicePlayback();
 
@@ -196,10 +199,14 @@ export function SettingsView({
   const selectedKind = kinds.find((kind) => kind.id === form.kind);
 
   const navItems: { id: typeof section; label: string; icon: string; group: string }[] = [
+    { id: 'general', label: 'General', icon: 'settings', group: 'Workspace' },
     { id: 'appearance', label: 'Appearance', icon: 'sun', group: 'Workspace' },
     { id: 'providers', label: 'AI Models & Providers', icon: 'sparkles', group: 'Workspace' },
     { id: 'routing', label: 'Routing & Sync', icon: 'sliders', group: 'Capabilities' },
-    { id: 'voice', label: 'Voice', icon: 'live', group: 'Capabilities' },
+    { id: 'voice', label: 'Voice & Speech', icon: 'live', group: 'Capabilities' },
+    { id: 'memory', label: 'Memory', icon: 'memory', group: 'Capabilities' },
+    { id: 'automation', label: 'Computer Automation', icon: 'automations', group: 'Capabilities' },
+    { id: 'privacy', label: 'Privacy & Security', icon: 'shield', group: 'System' },
     { id: 'about', label: 'Updates & About', icon: 'info', group: 'System' },
   ];
 
@@ -225,6 +232,187 @@ export function SettingsView({
         })}
       </nav>
       <div className="stack">
+      {section === 'general' && (
+        <Panel
+          title="General"
+          subtitle="Desktop behavior, default assistant mode, and startup preferences"
+        >
+          <div className="stack" style={{ gap: 16 }}>
+            <div className="grid cols-2" style={{ gap: 12 }}>
+              <Field label="Default assistant mode" hint="Starting mode for new conversations and Home commands.">
+                <select
+                  className="select"
+                  value={boot.settings.agentMode}
+                  onChange={(event) => void saveSettings({ agentMode: event.target.value })}
+                >
+                  <option value="ask">Ask — conversation only</option>
+                  <option value="plan">Plan — structured steps first</option>
+                  <option value="execute">Execute — run tools with approvals</option>
+                  <option value="autonomous">Autonomous — multi-step delegation</option>
+                </select>
+              </Field>
+              <Field label="Autonomy level" hint="Controls how often KAAL asks before invoking tools.">
+                <select
+                  className="select"
+                  value={String(boot.settings.autonomyLevel)}
+                  onChange={(event) => void saveSettings({ autonomyLevel: Number(event.target.value) })}
+                >
+                  <option value="0">0 · Observe (no tools)</option>
+                  <option value="1">1 · Ask (approve each tool)</option>
+                  <option value="2">2 · Assist (read-only allowed)</option>
+                  <option value="3">3 · Trusted (approved categories)</option>
+                </select>
+              </Field>
+            </div>
+            <div className="divider" />
+            <div className="stack" style={{ gap: 10 }}>
+              <Toggle
+                checked={boot.settings.minimizeToTray}
+                label="Keep running in system tray when closing the window"
+                onChange={(val) => void saveSettings({ minimizeToTray: val })}
+              />
+              <Toggle
+                checked={boot.settings.launchAtStartup}
+                disabled={!boot.snapshot.startupSupported}
+                label={
+                  boot.snapshot.startupSupported
+                    ? 'Launch KAAL automatically when signing in'
+                    : 'Launch at startup (Windows desktop only)'
+                }
+                onChange={(val) => void saveSettings({ launchAtStartup: val })}
+              />
+            </div>
+            <div className="divider" />
+            <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+              <button className="btn small" onClick={() => navigate('integrations')}>
+                <Icon name="integrations" size={13} /> Manage integrations
+              </button>
+              <button className="btn small ghost" onClick={() => openWizard()}>
+                <Icon name="sparkles" size={13} /> Re-run setup wizard
+              </button>
+            </div>
+          </div>
+        </Panel>
+      )}
+
+      {section === 'memory' && (
+        <Panel
+          title="Memory"
+          subtitle="Local long-term facts stored inside SQLite with FTS5 search"
+          actions={
+            <button className="btn primary small" onClick={() => navigate('memory')}>
+              Open Memory Center
+            </button>
+          }
+        >
+          <div className="stack" style={{ gap: 14 }}>
+            <div className="stat-strip" style={{ gridTemplateColumns: 'repeat(3, minmax(0, 1fr))' }}>
+              <div className="stat-strip-item" style={{ cursor: 'default' }}>
+                <span className="stat-strip-label">Stored memories</span>
+                <span className="stat-strip-value">{boot.snapshot.memories}</span>
+              </div>
+              <div className="stat-strip-item" style={{ cursor: 'default' }}>
+                <span className="stat-strip-label">Conversations</span>
+                <span className="stat-strip-value">{boot.snapshot.conversations}</span>
+              </div>
+              <div className="stat-strip-item" style={{ cursor: 'default' }}>
+                <span className="stat-strip-label">Storage</span>
+                <span className="stat-strip-value" style={{ fontSize: 13 }}>Local SQLite</span>
+              </div>
+            </div>
+            <div className="banner info">
+              <Icon name="shield" size={16} />
+              <span>
+                Memories never leave your computer unless you enable sync or send relevant context
+                to a cloud AI provider you configured. Inspect, edit, export, or delete any entry
+                from the Memory Center.
+              </span>
+            </div>
+          </div>
+        </Panel>
+      )}
+
+      {section === 'automation' && (
+        <Panel
+          title="Computer Automation"
+          subtitle="Background scheduler, desktop control, and tool execution policy"
+          actions={
+            <button className="btn primary small" onClick={() => navigate('automations')}>
+              Open Automations
+            </button>
+          }
+        >
+          <div className="stack" style={{ gap: 14 }}>
+            <dl className="kv">
+              <dt>Scheduler</dt>
+              <dd>
+                <Badge tone={boot.snapshot.schedulerRunning ? 'green' : 'amber'}>
+                  {boot.snapshot.schedulerRunning ? 'running' : 'paused'}
+                </Badge>
+              </dd>
+              <dt>Computer control</dt>
+              <dd>
+                <Badge tone={boot.capabilities.computer ? 'green' : 'default'}>
+                  {boot.capabilities.computer ? 'supported on this OS' : 'unavailable on this OS'}
+                </Badge>
+              </dd>
+              <dt>Registered tools</dt>
+              <dd>{boot.snapshot.tools}</dd>
+              <dt>Active automations</dt>
+              <dd>{boot.snapshot.automations}</dd>
+            </dl>
+            <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+              <button className="btn small" onClick={() => navigate('agents')}>
+                <Icon name="agents" size={13} /> Edit tool permissions
+              </button>
+              <button className="btn small ghost" onClick={() => navigate('tasks')}>
+                <Icon name="tasks" size={13} /> View task history
+              </button>
+            </div>
+          </div>
+        </Panel>
+      )}
+
+      {section === 'privacy' && (
+        <Panel
+          title="Privacy & Security"
+          subtitle="Credential vault protection, audit logs, and telemetry controls"
+          actions={
+            <button className="btn small" onClick={() => navigate('activity')}>
+              <Icon name="activity" size={13} /> Open Security Audit
+            </button>
+          }
+        >
+          <div className="stack" style={{ gap: 14 }}>
+            <dl className="kv">
+              <dt>Credential vault</dt>
+              <dd>{boot.snapshot.vault}</dd>
+              <dt>Data directory</dt>
+              <dd className="mono">{boot.snapshot.dataDir}</dd>
+              <dt>OS vault active</dt>
+              <dd>
+                <Badge tone={boot.capabilities.credentialManager ? 'green' : 'amber'}>
+                  {boot.capabilities.credentialManager ? 'native vault' : 'encrypted local fallback'}
+                </Badge>
+              </dd>
+            </dl>
+            <div className="divider" />
+            <Toggle
+              checked={boot.settings.telemetryEnabled}
+              label="Allow optional anonymized diagnostics (off by default)"
+              onChange={(val) => void saveSettings({ telemetryEnabled: val })}
+            />
+            <div className="banner info">
+              <Icon name="shield" size={16} />
+              <span>
+                API keys and OAuth tokens are stored inside {boot.snapshot.vault} and never written
+                in plaintext into SQLite or sent to the web UI.
+              </span>
+            </div>
+          </div>
+        </Panel>
+      )}
+
       {section === 'appearance' && (
       <Panel
         title="Appearance"
@@ -315,7 +503,7 @@ export function SettingsView({
                 </div>
                 <Badge tone="cyan">{provider.kind}</Badge>
                 <Badge tone={provider.models.length ? 'green' : 'amber'}>
-                  {provider.models.length} models
+                  {provider.models.length} model{provider.models.length === 1 ? '' : 's'}
                 </Badge>
                 <button className="btn small" onClick={() => void testProvider(provider.id)}>
                   Test
@@ -624,7 +812,7 @@ export function SettingsView({
             >
               <input
                 className="input mono"
-                placeholder="C:\\Tools\\whisper\\whisper-cli.exe"
+                placeholder="C:\Tools\whisper\whisper-cli.exe"
                 value={localSttBinary}
                 onChange={(event) => setLocalSttBinary(event.target.value)}
                 onBlur={() => {
@@ -647,7 +835,7 @@ export function SettingsView({
             >
               <input
                 className="input mono"
-                placeholder="C:\\Models\\ggml-base.en.bin"
+                placeholder="C:\Models\ggml-base.en.bin"
                 value={localSttModel}
                 onChange={(event) => setLocalSttModel(event.target.value)}
                 onBlur={() => {

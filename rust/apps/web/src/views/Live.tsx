@@ -67,6 +67,7 @@ export function LiveView({ boot, notify, refresh }: ViewProps) {
   const [mics, setMics] = useState<MediaDeviceInfo[]>([]);
   const [engineChoice, setEngineChoice] = useState<'auto' | Engine>('auto');
   const [activeEngine, setActiveEngine] = useState<Engine | null>(null);
+  const [typedPrompt, setTypedPrompt] = useState('');
 
   const recognizer = useRef<SystemRecognizer | null>(null);
   const recording = useRef<Recording | null>(null);
@@ -392,17 +393,7 @@ export function LiveView({ boot, notify, refresh }: ViewProps) {
     <div className="live-wrap">
       <div className="stack" style={{ minHeight: 0 }}>
         <div className="orb-stage">
-          <KaalOrb size={184} phase={phase} level={level} />
-          <div className="level" aria-hidden="true">
-            {Array.from({ length: 40 }).map((_, index) => {
-              const centerDist = Math.abs(index - 19.5) / 20;
-              const envelope = 1 - centerDist * 0.65;
-              const wave = 0.45 + 0.55 * Math.abs(Math.sin(index * 0.62));
-              const activeH = phase === 'listening' ? 4 + wave * envelope * level * 210 : phase === 'speaking' ? 6 + wave * envelope * 22 : phase === 'thinking' ? 5 + wave * envelope * 10 : 3;
-              return <span key={index} style={{ height: Math.max(3, Math.min(44, activeH)) }} />;
-            })}
-          </div>
-          <div style={{ position: 'absolute', top: 16, left: 18 }}>
+          <div className="row between" style={{ position: 'absolute', top: 14, left: 16, right: 16, gap: 8, flexWrap: 'wrap' }}>
             <Badge tone={!canListen ? 'amber' : engine === 'openai' ? 'violet' : 'green'}>
               {!canListen
                 ? 'no recognizer'
@@ -412,9 +403,19 @@ export function LiveView({ boot, notify, refresh }: ViewProps) {
                     ? 'free · local model'
                     : 'cloud · openai'}
             </Badge>
+            <Badge tone={phase === 'error' ? 'red' : phase === 'idle' ? 'default' : 'cyan'}>
+              {phase === 'idle' ? 'ready' : phase}
+            </Badge>
           </div>
-          <div style={{ position: 'absolute', top: 16, right: 18 }}>
-            <Badge tone="cyan">{phase}</Badge>
+          <KaalOrb size={172} phase={phase} level={level} />
+          <div className="level" aria-hidden="true">
+            {Array.from({ length: 40 }).map((_, index) => {
+              const centerDist = Math.abs(index - 19.5) / 20;
+              const envelope = 1 - centerDist * 0.65;
+              const wave = 0.45 + 0.55 * Math.abs(Math.sin(index * 0.62));
+              const activeH = phase === 'listening' ? 4 + wave * envelope * level * 210 : phase === 'speaking' ? 6 + wave * envelope * 22 : phase === 'thinking' ? 5 + wave * envelope * 10 : 3;
+              return <span key={index} style={{ height: Math.max(3, Math.min(44, activeH)) }} />;
+            })}
           </div>
 
           <div className="segmented" role="tablist" aria-label="Voice mode">
@@ -457,7 +458,7 @@ export function LiveView({ boot, notify, refresh }: ViewProps) {
             )}
           </div>
 
-          <div className="voice-meta">
+          <div className="voice-meta" style={{ textAlign: 'center', flexWrap: 'wrap', justifyContent: 'center' }}>
             <span>
               {mode === 'push'
                 ? 'Click the microphone, speak, then click stop.'
@@ -472,7 +473,8 @@ export function LiveView({ boot, notify, refresh }: ViewProps) {
             <Icon name="shield" size={16} />
             <span>
               {status?.capabilities.note ??
-                'No recognizer is available. Install whisper.cpp with a model, or add an OpenAI key.'}
+                'No recognizer is available. Install whisper.cpp with a model, or add an OpenAI key.'}{' '}
+              You can still type below to hear spoken replies.
             </span>
           </div>
         )}
@@ -493,7 +495,7 @@ export function LiveView({ boot, notify, refresh }: ViewProps) {
       <div className="stack" style={{ minHeight: 0 }}>
         <Panel
           title="Conversation"
-          subtitle="Spoken turns, kept for this session"
+          subtitle="Spoken turns and quick typed voice prompts"
           tight
           actions={
             turns.length > 0 ? (
@@ -509,14 +511,14 @@ export function LiveView({ boot, notify, refresh }: ViewProps) {
             ) : undefined
           }
         >
-          <div className="transcript" style={{ maxHeight: 330 }}>
+          <div className="transcript" style={{ maxHeight: 280 }}>
             {turns.length === 0 && !partial ? (
               <div className="empty">
                 <Icon name="live" size={20} />
                 <strong>Nothing spoken yet</strong>
                 <p>
-                  Press the microphone and say something like “what is on my calendar today”.
-                  Replies are read aloud with the voices installed on this PC.
+                  Press the microphone or type a message below to hear KAAL answer aloud with your
+                  selected voice engine.
                 </p>
               </div>
             ) : (
@@ -538,6 +540,34 @@ export function LiveView({ boot, notify, refresh }: ViewProps) {
             )}
             <div ref={transcriptEnd} />
           </div>
+          <div className="row" style={{ gap: 8, marginTop: 12, paddingTop: 12, borderTop: '1px solid var(--line-subtle)' }}>
+            <input
+              className="input"
+              placeholder="Or type to speak with KAAL…"
+              aria-label="Type a prompt for voice reply"
+              value={typedPrompt}
+              disabled={phase === 'thinking'}
+              onChange={(event) => setTypedPrompt(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && typedPrompt.trim()) {
+                  const text = typedPrompt;
+                  setTypedPrompt('');
+                  void handleUtterance(text);
+                }
+              }}
+            />
+            <button
+              className="btn primary small"
+              disabled={!typedPrompt.trim() || phase === 'thinking'}
+              onClick={() => {
+                const text = typedPrompt;
+                setTypedPrompt('');
+                void handleUtterance(text);
+              }}
+            >
+              <Icon name="send" size={13} /> Ask
+            </button>
+          </div>
         </Panel>
 
         <Panel title="Voice" subtitle="Applies to Live Talk and spoken chat replies" tight>
@@ -549,10 +579,16 @@ export function LiveView({ boot, notify, refresh }: ViewProps) {
                   className="select"
                   value={voice.ttsVoice ?? ''}
                   onChange={(event) => void saveVoice({ ttsVoice: event.target.value || null })}
-                  disabled={!caps?.synthesis}
+                  disabled={!caps?.synthesis && !status?.localTts?.available && !status?.openaiKey}
                 >
                   <option value="">
-                    {caps?.synthesis ? 'System default' : 'No system voices detected'}
+                    {caps?.synthesis
+                      ? 'System default'
+                      : status?.localTts?.available
+                        ? `Local default (${status.localTts.engine})`
+                        : status?.openaiKey
+                          ? 'OpenAI default (alloy)'
+                          : 'No voices detected'}
                   </option>
                   {(caps?.voices ?? []).map((option) => (
                     <option key={option.voiceURI} value={option.voiceURI}>

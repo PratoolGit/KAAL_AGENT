@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api';
 import type { McpRow } from '../types';
 import type { ViewProps } from '../App';
-import { Badge, Empty, Field, Modal, Panel, Toggle } from '../components/ui';
+import { Badge, Empty, Field, Modal, Panel, SearchInput, Toggle } from '../components/ui';
 import { Icon } from '../icons';
 
 export function McpView({ notify, refresh }: ViewProps) {
@@ -83,11 +83,40 @@ export function McpView({ notify, refresh }: ViewProps) {
     }
   };
 
+  const [toolQuery, setToolQuery] = useState('');
+  const runningCount = servers.filter((s) => s.running).length;
+  const trustedCount = servers.filter((s) => s.trusted).length;
+  const visibleTools = tools.filter((t) => {
+    const q = toolQuery.trim().toLowerCase();
+    return !q || t.name.toLowerCase().includes(q) || t.description.toLowerCase().includes(q);
+  });
+
   return (
     <div className="stack">
+      <div className="stat-strip" style={{ gridTemplateColumns: 'repeat(4, minmax(0, 1fr))' }}>
+        <div className="stat-strip-item" style={{ cursor: 'default' }}>
+          <span className="stat-strip-label">Servers</span>
+          <span className="stat-strip-value">{servers.length}</span>
+        </div>
+        <div className="stat-strip-item" style={{ cursor: 'default' }}>
+          <span className="stat-strip-label">Running</span>
+          <span className="stat-strip-value" style={{ color: runningCount > 0 ? 'var(--green)' : undefined }}>
+            {runningCount}
+          </span>
+        </div>
+        <div className="stat-strip-item" style={{ cursor: 'default' }}>
+          <span className="stat-strip-label">Tools</span>
+          <span className="stat-strip-value">{tools.length}</span>
+        </div>
+        <div className="stat-strip-item" style={{ cursor: 'default' }}>
+          <span className="stat-strip-label">Trusted</span>
+          <span className="stat-strip-value">{trustedCount}</span>
+        </div>
+      </div>
+
       <Panel
         title="MCP servers"
-        subtitle="stdio or Streamable HTTP · tools appear in the agent registry"
+        subtitle="stdio or Streamable HTTP · tools appear automatically in the agent registry"
         actions={
           <button className="btn primary small" onClick={() => setAdding(true)}>
             <Icon name="plus" size={14} /> Add server
@@ -104,16 +133,17 @@ export function McpView({ notify, refresh }: ViewProps) {
           <div className="list">
             {servers.map((row) => (
               <div className="list-row" key={row.id}>
-                <div className="grow">
+                <span className={`dot ${row.running ? '' : 'off'}`} />
+                <div className="grow" style={{ minWidth: 0 }}>
                   <div className="list-title">{row.name}</div>
-                  <div className="list-meta mono">
+                  <div className="list-meta mono truncate">
                     {row.transport === 'stdio' ? `${row.command} ${row.args.join(' ')}` : row.url}
                   </div>
                 </div>
                 <Badge tone={row.running ? 'green' : 'amber'}>
                   {row.running ? 'running' : 'stopped'}
                 </Badge>
-                <Badge tone={row.toolCount > 0 ? 'cyan' : 'amber'}>
+                <Badge tone={row.toolCount > 0 ? 'cyan' : 'default'}>
                   {row.toolCount} tools
                 </Badge>
                 <Badge tone={row.trusted ? 'cyan' : 'red'}>
@@ -146,28 +176,46 @@ export function McpView({ notify, refresh }: ViewProps) {
         )}
       </Panel>
 
-      <Panel title="MCP tools" subtitle={`${tools.length} tools exposed through MCP`} tight>
-        {tools.length === 0 ? (
-          <Empty title="No tools discovered yet" icon="terminal">
-            Tools appear here automatically once an MCP server connects.
+      <Panel
+        title="MCP tools"
+        subtitle={`${visibleTools.length} of ${tools.length} tools exposed through MCP`}
+        actions={
+          tools.length > 0 ? (
+            <SearchInput
+              value={toolQuery}
+              onChange={setToolQuery}
+              placeholder="Search MCP tools…"
+              ariaLabel="Search MCP tools"
+            />
+          ) : undefined
+        }
+        tight
+      >
+        {visibleTools.length === 0 ? (
+          <Empty title={tools.length === 0 ? 'No tools discovered yet' : 'No matching MCP tools'} icon="terminal">
+            {tools.length === 0
+              ? 'Tools appear here automatically once an MCP server connects.'
+              : 'Try clearing the search query.'}
           </Empty>
         ) : (
-          <table className="table">
-            <thead>
-              <tr>
-                <th>Tool</th>
-                <th>Description</th>
-              </tr>
-            </thead>
-            <tbody>
-              {tools.map((tool) => (
-                <tr key={tool.name}>
-                  <td className="mono">{tool.name}</td>
-                  <td>{tool.description}</td>
+          <div style={{ overflowX: 'auto' }}>
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Tool</th>
+                  <th>Description</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {visibleTools.map((tool) => (
+                  <tr key={tool.name}>
+                    <td className="mono">{tool.name}</td>
+                    <td>{tool.description}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
       </Panel>
 

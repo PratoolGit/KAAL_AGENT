@@ -212,22 +212,19 @@ export function Wizard({
           </div>
           <button
             type="button"
-            className={`list-row ${autoSpeak ? 'active' : ''}`}
-            style={{
-              textAlign: 'left',
-              cursor: 'pointer',
-              borderColor: autoSpeak ? 'var(--violet)' : undefined,
-              background: autoSpeak ? 'var(--violet-soft)' : undefined,
-            }}
+            className={`card-select ${autoSpeak ? 'active' : ''}`}
+            aria-pressed={autoSpeak}
             onClick={() => setAutoSpeak(!autoSpeak)}
           >
-            <div className="grow">
-              <div className="list-title">Speak chat replies aloud</div>
-              <div className="list-meta">
-                Automatically read assistant responses using your selected system voice.
+            <div className="row between">
+              <div className="grow">
+                <div className="list-title">Speak chat replies aloud</div>
+                <div className="list-meta">
+                  Automatically read assistant responses using your selected system voice.
+                </div>
               </div>
+              <Badge tone={autoSpeak ? 'violet' : 'default'}>{autoSpeak ? 'On' : 'Off'}</Badge>
             </div>
-            <Badge tone={autoSpeak ? 'violet' : 'default'}>{autoSpeak ? 'On' : 'Off'}</Badge>
           </button>
           <div className="banner info">
             <Icon name="shield" size={16} />
@@ -266,20 +263,17 @@ export function Wizard({
               <button
                 key={option.level}
                 type="button"
-                className="list-row"
-                style={{
-                  textAlign: 'left',
-                  cursor: 'pointer',
-                  borderColor: autonomy === option.level ? 'var(--violet)' : undefined,
-                  background: autonomy === option.level ? 'var(--violet-soft)' : undefined,
-                }}
+                className={`card-select ${autonomy === option.level ? 'active' : ''}`}
+                aria-pressed={autonomy === option.level}
                 onClick={() => setAutonomy(option.level)}
               >
-                <div className="grow">
-                  <div className="list-title">{option.name}</div>
-                  <div className="list-meta">{option.detail}</div>
+                <div className="row between">
+                  <div className="grow">
+                    <div className="list-title">{option.name}</div>
+                    <div className="list-meta">{option.detail}</div>
+                  </div>
+                  {autonomy === option.level && <Badge tone="violet">selected</Badge>}
                 </div>
-                {autonomy === option.level && <Badge tone="violet">selected</Badge>}
               </button>
             ))}
           </div>

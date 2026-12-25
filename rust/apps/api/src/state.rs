@@ -361,6 +361,19 @@ impl AppState {
         }
     }
 
+    /// Gracefully stop background services (scheduler and any running MCP stdio
+    /// child processes) when the desktop shell exits.
+    pub async fn shutdown(&self) {
+        self.scheduler.stop();
+        let clients: Vec<Arc<McpClient>> = self.mcp.write().drain().map(|(_, c)| c).collect();
+        for client in clients {
+            self.tools
+                .unregister_prefix(&kaal_mcp::tool_prefix(&client.config.name));
+            client.shutdown().await;
+            tracing::info!(server = %client.config.name, "MCP server stopped on shutdown");
+        }
+    }
+
     /// Build a provider client, surfacing a clear error when the key is missing.
     pub fn provider(&self, config: &ProviderConfig) -> Result<Arc<dyn ChatProvider>> {
         self.ai.build(config)

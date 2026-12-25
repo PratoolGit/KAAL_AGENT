@@ -66,19 +66,19 @@ export function ActivityView({ notify }: ViewProps) {
       <div className="stat-strip" style={{ gridTemplateColumns: 'repeat(4, minmax(0, 1fr))' }} role="group" aria-label="Activity summary">
         <button
           type="button"
-          className={`stat-strip-item ${tab === 'executions' && !failuresOnly ? 'active' : ''}`}
-          onClick={() => { setTab('executions'); setFailuresOnly(false); }}
+          className={`stat-strip-item ${tab === 'all' && !failuresOnly ? 'active' : ''}`}
+          onClick={() => { setTab('all'); setFailuresOnly(false); }}
         >
-          <span className="stat-strip-label">Executions</span>
+          <span className="stat-strip-label">Total runs</span>
           <span className="stat-strip-value">{executions.length}</span>
         </button>
         <button
           type="button"
-          className={`stat-strip-item ${tab === 'all' && !failuresOnly ? 'active' : ''}`}
-          onClick={() => { setTab('all'); setFailuresOnly(false); }}
+          className={`stat-strip-item ${tab === 'executions' && !failuresOnly ? 'active' : ''}`}
+          onClick={() => { setTab('executions'); setFailuresOnly(false); }}
         >
           <span className="stat-strip-label">Succeeded</span>
-          <span className="stat-strip-value" style={{ color: 'var(--green)' }}>{okExec}</span>
+          <span className="stat-strip-value" style={{ color: okExec > 0 ? 'var(--green)' : undefined }}>{okExec}</span>
         </button>
         <button
           type="button"

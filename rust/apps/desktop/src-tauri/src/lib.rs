@@ -97,7 +97,10 @@ pub fn run() {
                                 let _ = window.set_focus();
                             }
                         }
-                        "quit" => app.exit(0),
+                        "quit" => {
+                            shutdown_core(app);
+                            app.exit(0);
+                        }
                         _ => {}
                     })
                     .on_tray_icon_event(|tray, event| {
@@ -123,8 +126,22 @@ pub fn run() {
                 }
             }
         })
-        .run(tauri::generate_context!())
-        .expect("error while running KAAL");
+        .build(tauri::generate_context!())
+        .expect("error while building KAAL")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                shutdown_core(app);
+            }
+        });
+}
+
+/// Stop the background scheduler and any running MCP child processes before the
+/// desktop process terminates. Safe to call more than once (idempotent).
+fn shutdown_core(app: &tauri::AppHandle) {
+    if let Some(state) = app.try_state::<Arc<AppState>>() {
+        let state = Arc::clone(state.inner());
+        tauri::async_runtime::block_on(state.shutdown());
+    }
 }
 
 /// Reads the persisted preference directly from the managed in-process state

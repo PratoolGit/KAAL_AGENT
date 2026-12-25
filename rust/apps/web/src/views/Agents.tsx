@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, streamChat } from '../api';
 import type { AgentRoleRow, ToolRow } from '../types';
 import type { ViewProps } from '../App';
-import { Badge, Panel, riskTone } from '../components/ui';
+import { Badge, Empty, Panel, SearchInput, riskTone } from '../components/ui';
+import { Icon } from '../icons';
 
 interface PermissionRow {
   id: string;
@@ -21,7 +22,19 @@ const CATEGORIES = [
   'admin',
 ];
 
-export function AgentsView({ boot, refresh, notify }: ViewProps) {
+const AUTONOMY_LABELS = ['Observe', 'Ask', 'Assist', 'Trusted'];
+
+const ROLE_ICON: Record<string, string> = {
+  research: 'globe',
+  coder: 'terminal',
+  coding: 'terminal',
+  planner: 'layers',
+  writer: 'edit',
+  automation: 'automations',
+  analyst: 'database',
+};
+
+export function AgentsView({ boot, refresh, notify, navigate }: ViewProps) {
   const [tools, setTools] = useState<ToolRow[]>([]);
   const [rules, setRules] = useState<PermissionRow[]>([]);
   const [autonomy, setAutonomy] = useState(boot.settings.autonomyLevel);
@@ -30,6 +43,8 @@ export function AgentsView({ boot, refresh, notify }: ViewProps) {
   const [objective, setObjective] = useState('');
   const [running, setRunning] = useState(false);
   const [log, setLog] = useState<{ kind: string; text: string }[]>([]);
+  const [toolQuery, setToolQuery] = useState('');
+  const [riskFilter, setRiskFilter] = useState<'all' | 'low' | 'medium' | 'high'>('all');
   const abort = useRef<AbortController | null>(null);
 
   const load = useCallback(() => {
@@ -71,7 +86,7 @@ export function AgentsView({ boot, refresh, notify }: ViewProps) {
               append({ kind: 'tool', text: event.name ?? 'tool' });
               break;
             case 'approval':
-              append({ kind: 'approval', text: 'Waiting for your approval — see Tasks.' });
+              append({ kind: 'approval', text: 'Waiting for your approval — open Tasks to review.' });
               break;
             case 'done':
               append({ kind: 'done', text: event.content ?? 'Completed' });
@@ -94,7 +109,6 @@ export function AgentsView({ boot, refresh, notify }: ViewProps) {
     }
   };
 
-
   useEffect(load, [load]);
 
   const setAutonomyLevel = async (level: number) => {
@@ -102,7 +116,7 @@ export function AgentsView({ boot, refresh, notify }: ViewProps) {
     try {
       await api.patch('/settings', { autonomyLevel: level });
       await refresh();
-      notify(`Autonomy set to ${level}/3`);
+      notify(`Autonomy set to ${AUTONOMY_LABELS[level] ?? level} (${level}/3)`);
     } catch (error) {
       notify((error as Error).message, 'error');
     }
@@ -118,37 +132,95 @@ export function AgentsView({ boot, refresh, notify }: ViewProps) {
     }
   };
 
+  const gatedCount = useMemo(() => tools.filter((t) => t.requiresApproval).length, [tools]);
+  const visibleTools = useMemo(() => {
+    const q = toolQuery.trim().toLowerCase();
+    return tools.filter((tool) => {
+      if (riskFilter !== 'all') {
+        const normalized = tool.risk === 'critical' ? 'high' : tool.risk;
+        if (normalized !== riskFilter) return false;
+      }
+      if (!q) return true;
+      return (
+        tool.name.toLowerCase().includes(q) ||
+        tool.description.toLowerCase().includes(q) ||
+        tool.category.toLowerCase().includes(q)
+      );
+    });
+  }, [tools, toolQuery, riskFilter]);
+
   return (
     <div className="stack">
+      <div className="stat-strip" style={{ gridTemplateColumns: 'repeat(4, minmax(0, 1fr))' }}>
+        <div className="stat-strip-item" style={{ cursor: 'default' }}>
+          <span className="stat-strip-label">Agents</span>
+          <span className="stat-strip-value">{roles.length}</span>
+        </div>
+        <div className="stat-strip-item" style={{ cursor: 'default' }}>
+          <span className="stat-strip-label">Total tools</span>
+          <span className="stat-strip-value">{tools.length}</span>
+        </div>
+        <div className="stat-strip-item" style={{ cursor: 'default' }}>
+          <span className="stat-strip-label">Approval-gated</span>
+          <span className="stat-strip-value" style={{ color: gatedCount > 0 ? 'var(--amber)' : undefined }}>
+            {gatedCount}
+          </span>
+        </div>
+        <div className="stat-strip-item" style={{ cursor: 'default' }}>
+          <span className="stat-strip-label">Autonomy</span>
+          <span className="stat-strip-value" style={{ fontSize: 14 }}>
+            {AUTONOMY_LABELS[autonomy] ?? `Level ${autonomy}`}
+          </span>
+        </div>
+      </div>
+
       <Panel
         title="Specialized agents"
-        subtitle="Each agent runs with a scoped tool set, so delegation cannot exceed its remit"
+        subtitle="Each role runs with a scoped tool set, so delegation never exceeds its remit"
+        actions={
+          <button className="btn small ghost" onClick={() => navigate('tasks')}>
+            <Icon name="tasks" size={13} /> View runs
+          </button>
+        }
       >
-        <div className="grid cols-3" style={{ marginBottom: 14 }}>
-          {roles.map((row) => (
-            <button
-              key={row.id}
-              className={`card-select ${role === row.id ? 'active' : ''}`}
-              onClick={() => setRole(row.id)}
-              aria-pressed={role === row.id}
-            >
-              <div className="row between">
-                <strong>{row.name}</strong>
-                <Badge tone={row.writes ? 'amber' : 'green'}>
-                  {row.writes ? 'can write' : 'read-only'}
-                </Badge>
-              </div>
-              <div className="list-meta">{row.tagline}</div>
-              <div className="list-meta">
-                {row.tools.length} tools · {row.maxSteps} steps · {row.categories.join(', ')}
-              </div>
-            </button>
-          ))}
-        </div>
+        {roles.length === 0 ? (
+          <Empty title="No specialized agents loaded" icon="agents">
+            Start the local core to load built-in agent roles.
+          </Empty>
+        ) : (
+          <div className="grid cols-3" style={{ marginBottom: 14, gap: 10 }}>
+            {roles.map((row) => (
+              <button
+                key={row.id}
+                type="button"
+                className={`card-select ${role === row.id ? 'active' : ''}`}
+                onClick={() => setRole(row.id)}
+                aria-pressed={role === row.id}
+              >
+                <div className="row between" style={{ marginBottom: 6 }}>
+                  <div className="row" style={{ gap: 8 }}>
+                    <span className="icon-tile" style={{ width: 26, height: 26 }}>
+                      <Icon name={ROLE_ICON[row.id] ?? 'agents'} size={13} />
+                    </span>
+                    <strong style={{ fontSize: 13 }}>{row.name}</strong>
+                  </div>
+                  <Badge tone={row.writes ? 'amber' : 'green'}>
+                    {row.writes ? 'write' : 'read-only'}
+                  </Badge>
+                </div>
+                <div className="list-meta" style={{ marginBottom: 6 }}>{row.tagline}</div>
+                <div className="row" style={{ gap: 5, flexWrap: 'wrap' }}>
+                  <span className="chip">{row.tools.length} tools</span>
+                  <span className="chip">{row.maxSteps} max steps</span>
+                </div>
+              </button>
+            ))}
+          </div>
+        )}
         <div className="row" style={{ gap: 8 }}>
           <input
             className="input"
-            placeholder={`Give the ${roles.find((r) => r.id === role)?.name ?? 'agent'} an objective…`}
+            placeholder={`Delegate an objective to ${roles.find((r) => r.id === role)?.name ?? 'agent'}…`}
             value={objective}
             onChange={(event) => setObjective(event.target.value)}
             onKeyDown={(event) => {
@@ -158,11 +230,11 @@ export function AgentsView({ boot, refresh, notify }: ViewProps) {
           />
           {running ? (
             <button className="btn danger" onClick={() => abort.current?.abort()}>
-              Stop
+              <Icon name="stop" size={13} /> Stop
             </button>
           ) : (
             <button className="btn primary" onClick={() => void delegate()} disabled={!objective.trim()}>
-              Delegate
+              <Icon name="play" size={13} /> Delegate
             </button>
           )}
         </div>
@@ -170,15 +242,29 @@ export function AgentsView({ boot, refresh, notify }: ViewProps) {
           <div className="agent-log">
             {log.map((entry, index) => (
               <div key={index} className={`agent-log-row ${entry.kind}`}>
-                <span className="mono">{entry.kind}</span>
-                <span>{entry.text}</span>
+                <Badge
+                  tone={
+                    entry.kind === 'error'
+                      ? 'red'
+                      : entry.kind === 'approval'
+                        ? 'amber'
+                        : entry.kind === 'done'
+                          ? 'green'
+                          : entry.kind === 'tool'
+                            ? 'cyan'
+                            : 'default'
+                  }
+                >
+                  {entry.kind}
+                </Badge>
+                <span className="grow" style={{ whiteSpace: 'pre-wrap' }}>{entry.text}</span>
               </div>
             ))}
           </div>
         )}
       </Panel>
 
-      <Panel title="Autonomy" subtitle="How much KAAL may do without asking">
+      <Panel title="Autonomy" subtitle="How much KAAL may execute without asking for confirmation">
         <div className="row" style={{ gap: 14, flexWrap: 'wrap' }}>
           <div className="segmented" role="tablist" aria-label="Autonomy level">
             {[0, 1, 2, 3].map((level) => (
@@ -190,7 +276,7 @@ export function AgentsView({ boot, refresh, notify }: ViewProps) {
                 className={`segment ${autonomy === level ? 'active' : ''}`}
                 onClick={() => void setAutonomyLevel(level)}
               >
-                {['Observe', 'Ask', 'Assist', 'Trusted'][level]}
+                {AUTONOMY_LABELS[level]}
               </button>
             ))}
           </div>
@@ -201,90 +287,126 @@ export function AgentsView({ boot, refresh, notify }: ViewProps) {
         </div>
       </Panel>
 
-      <Panel title="Permission rules" subtitle="Per-category decisions, enforced in Rust" tight>
-        <table className="table">
-          <thead>
-            <tr>
-              <th>Category</th>
-              <th>Decision</th>
-              <th />
-            </tr>
-          </thead>
-          <tbody>
-            {CATEGORIES.map((category) => {
-              const rule = rules.find((row) => row.category === category && row.pattern === '*');
-              const currentDecision = rule?.decision ?? 'ask';
-              return (
-                <tr key={category}>
-                  <td className="mono">{category}</td>
-                  <td>
-                    <Badge
-                      tone={
-                        currentDecision === 'allow'
-                          ? 'green'
-                          : currentDecision === 'deny'
-                            ? 'red'
-                            : 'amber'
-                      }
-                    >
-                      {currentDecision}
-                    </Badge>
-                  </td>
-                  <td>
-                    <div className="row" style={{ justifyContent: 'flex-end' }}>
-                      <div className="segmented">
-                        {['allow', 'ask', 'deny'].map((decision) => (
-                          <button
-                            key={decision}
-                            type="button"
-                            className={`segment ${currentDecision === decision ? 'active' : ''}`}
-                            onClick={() => void decide(category, decision)}
-                          >
-                            {decision}
-                          </button>
-                        ))}
+      <Panel title="Permission rules" subtitle="Per-category decisions, enforced directly in the Rust core" tight>
+        <div style={{ overflowX: 'auto' }}>
+          <table className="table">
+            <thead>
+              <tr>
+                <th>Category</th>
+                <th>Decision</th>
+                <th style={{ textAlign: 'right' }}>Policy</th>
+              </tr>
+            </thead>
+            <tbody>
+              {CATEGORIES.map((category) => {
+                const rule = rules.find((row) => row.category === category && row.pattern === '*');
+                const currentDecision = rule?.decision ?? 'ask';
+                return (
+                  <tr key={category}>
+                    <td className="mono">{category.replace(/_/g, ' ')}</td>
+                    <td>
+                      <Badge
+                        tone={
+                          currentDecision === 'allow'
+                            ? 'green'
+                            : currentDecision === 'deny'
+                              ? 'red'
+                              : 'amber'
+                        }
+                      >
+                        {currentDecision}
+                      </Badge>
+                    </td>
+                    <td>
+                      <div className="row" style={{ justifyContent: 'flex-end' }}>
+                        <div className="segmented">
+                          {['allow', 'ask', 'deny'].map((decision) => (
+                            <button
+                              key={decision}
+                              type="button"
+                              className={`segment ${currentDecision === decision ? 'active' : ''}`}
+                              onClick={() => void decide(category, decision)}
+                            >
+                              {decision}
+                            </button>
+                          ))}
+                        </div>
                       </div>
-                    </div>
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
       </Panel>
 
-      <Panel title="Tool registry" subtitle={`${tools.length} tools available to the agent`} tight>
-        <table className="table">
-          <thead>
-            <tr>
-              <th>Tool</th>
-              <th>Category</th>
-              <th>Risk</th>
-              <th>Source</th>
-              <th>Approval</th>
-            </tr>
-          </thead>
-          <tbody>
-            {tools.map((tool) => (
-              <tr key={tool.name}>
-                <td>
-                  <div className="list-title">{tool.name}</div>
-                  <div className="list-meta">{tool.description}</div>
-                </td>
-                <td className="mono">{tool.category}</td>
-                <td>
-                  <Badge tone={riskTone(tool.risk)}>{tool.risk}</Badge>
-                </td>
-                <td className="mono">{String(tool.source)}</td>
-                <td>
-                  <Badge tone={tool.requiresApproval ? 'amber' : 'green'}>
-                    {tool.requiresApproval ? 'approval' : 'automatic'}
-                  </Badge>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+      <Panel
+        title="Tool registry"
+        subtitle={`${visibleTools.length} of ${tools.length} tools shown`}
+        actions={
+          <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+            <SearchInput
+              value={toolQuery}
+              onChange={setToolQuery}
+              placeholder="Search tools…"
+              ariaLabel="Search tools"
+            />
+            <div className="segmented" role="tablist" aria-label="Filter tools by risk">
+              {(['all', 'low', 'medium', 'high'] as const).map((level) => (
+                <button
+                  key={level}
+                  type="button"
+                  role="tab"
+                  aria-selected={riskFilter === level}
+                  className={`segment ${riskFilter === level ? 'active' : ''}`}
+                  onClick={() => setRiskFilter(level)}
+                >
+                  {level.charAt(0).toUpperCase() + level.slice(1)}
+                </button>
+              ))}
+            </div>
+          </div>
+        }
+        tight
+      >
+        {visibleTools.length === 0 ? (
+          <Empty title="No matching tools" icon="terminal" />
+        ) : (
+          <div style={{ overflowX: 'auto' }}>
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Tool</th>
+                  <th>Category</th>
+                  <th>Risk</th>
+                  <th>Source</th>
+                  <th>Approval</th>
+                </tr>
+              </thead>
+              <tbody>
+                {visibleTools.map((tool) => (
+                  <tr key={tool.name}>
+                    <td>
+                      <div className="list-title mono">{tool.name}</div>
+                      <div className="list-meta">{tool.description}</div>
+                    </td>
+                    <td className="mono">{tool.category}</td>
+                    <td>
+                      <Badge tone={riskTone(tool.risk)}>{tool.risk}</Badge>
+                    </td>
+                    <td className="mono">{String(tool.source)}</td>
+                    <td>
+                      <Badge tone={tool.requiresApproval ? 'amber' : 'green'}>
+                        {tool.requiresApproval ? 'approval' : 'automatic'}
+                      </Badge>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </Panel>
     </div>
   );

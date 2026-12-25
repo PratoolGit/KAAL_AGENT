@@ -511,17 +511,17 @@ export function IntegrationsView({ notify, refresh }: ViewProps) {
 
             {tab === 'signin' && supportsOAuth && (
               <>
-                <div className="banner info">
+                <div className={`banner ${clientId.trim() && clientSecret.trim() ? 'info' : 'warn'}`}>
                   <Icon name="shield" size={16} />
                   <span>
-                    One-click sign-in uses PKCE and stores refresh tokens strictly inside your OS
-                    credential vault. For self-hosted builds without a KAAL-managed app, expand
-                    Developer configuration below or use the token tab.
+                    {clientId.trim() && clientSecret.trim()
+                      ? `Ready to sign in to ${target.name} via browser OAuth 2.0 + PKCE. Tokens stay in your OS credential vault.`
+                      : `One-click ${target.name} sign-in requires hosted app credentials, which aren't bundled in unsigned community builds. Switch to "Paste a token" for quick setup, or provide self-hosted OAuth credentials below.`}
                   </span>
                 </div>
-                <details>
+                <details open={!clientId.trim() || !clientSecret.trim()}>
                   <summary className="small muted" style={{ cursor: 'pointer', fontWeight: 500 }}>
-                    Advanced: Developer / self-hosted OAuth app credentials
+                    Self-hosted / Developer OAuth app credentials
                   </summary>
                   <div className="stack" style={{ gap: 10, marginTop: 10 }}>
                     <Field label="OAuth client id" hint="From your provider's app console.">

@@ -130,12 +130,6 @@ impl OAuthBroker {
         let client_id = client_id.trim();
         let client_secret = client_secret.trim();
         let redirect_uri = redirect_uri.trim();
-        if crate::google_oauth::GoogleService::from_kind(kind).is_some() {
-            return Err(KaalError::Config(format!(
-                "{} connects through the native Google sign-in: use Settings → Integrations →                  Google account so the consent page opens in your default browser.",
-                kind.display_name()
-            )));
-        }
         if client_id.is_empty() {
             return Err(KaalError::InvalidInput(
                 "an OAuth client id is required for the sign-in flow".into(),

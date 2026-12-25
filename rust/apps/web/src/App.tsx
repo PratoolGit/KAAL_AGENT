@@ -709,8 +709,22 @@ export default function App() {
 
       <div className="toasts" aria-live="polite">
         {toasts.map((toast) => (
-          <div key={toast.id} className={`toast ${toast.tone}`}>
-            {toast.message}
+          <div key={toast.id} className={`toast ${toast.tone}`} role={toast.tone === 'error' ? 'alert' : 'status'}>
+            <span className="toast-icon" aria-hidden="true">
+              <Icon
+                name={toast.tone === 'error' ? 'alert' : toast.tone === 'success' ? 'check' : 'info'}
+                size={13}
+              />
+            </span>
+            <span className="grow">{toast.message}</span>
+            <button
+              type="button"
+              className="toast-close"
+              aria-label="Dismiss notification"
+              onClick={() => setToasts((current) => current.filter((t) => t.id !== toast.id))}
+            >
+              <Icon name="x" size={12} />
+            </button>
           </div>
         ))}
       </div>
