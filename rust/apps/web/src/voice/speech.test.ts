@@ -6,6 +6,8 @@ import {
   encodeWav,
   hasRecognition,
   hasSynthesis,
+  splitIntoSpeechChunks,
+  stripMarkdownForSpeech,
 } from './speech';
 
 const originalSynthesis = Object.getOwnPropertyDescriptor(window, 'speechSynthesis');
@@ -126,3 +128,25 @@ describe('wav encoding', () => {
     expect(bytesToBase64(new Uint8Array([]))).toBe('');
   });
 });
+
+describe('speech text normalization', () => {
+  it('strips markdown formatting and omits fenced code blocks', () => {
+    const clean = stripMarkdownForSpeech(
+      '## Result\nUse **SQLite** with `WAL` mode.\n```rust\nfn main() {}\n```\nSee [docs](https://example.com).',
+    );
+    expect(clean).not.toContain('**');
+    expect(clean).not.toContain('##');
+    expect(clean).not.toContain('fn main');
+    expect(clean).toContain('SQLite');
+    expect(clean).toContain('Code block omitted.');
+    expect(clean).toContain('docs');
+  });
+
+  it('splits long text into chunks within the safe length limit', () => {
+    const text = Array.from({ length: 10 }, (_, i) => `Sentence number ${i + 1} is spoken clearly.`).join(' ');
+    const chunks = splitIntoSpeechChunks(text, 100);
+    expect(chunks.length).toBeGreaterThan(2);
+    expect(chunks.every((chunk) => chunk.length <= 100)).toBe(true);
+  });
+});
+

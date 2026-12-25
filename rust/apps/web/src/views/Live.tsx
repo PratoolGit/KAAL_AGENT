@@ -4,9 +4,9 @@ import type { ViewProps } from '../App';
 import { Badge, Panel } from '../components/ui';
 import { KaalOrb } from '../components/KaalOrb';
 import { Icon } from '../icons';
+import { voicePlayer } from '../voice/player';
 import {
   SystemRecognizer,
-  SystemSpeaker,
   detectCapabilities,
   listMicrophones,
   startRecording,
@@ -35,6 +35,7 @@ interface BackendVoiceStatus {
     local: { available: boolean; detail: string; binary: string | null; model: string | null };
     providers: { id: string; label: string; available: boolean; detail: string; free: boolean }[];
   };
+  localTts?: { available: boolean; engine: string | null; detail: string };
   openaiKey: boolean;
 }
 
@@ -67,10 +68,8 @@ export function LiveView({ boot, notify, refresh }: ViewProps) {
   const [engineChoice, setEngineChoice] = useState<'auto' | Engine>('auto');
   const [activeEngine, setActiveEngine] = useState<Engine | null>(null);
 
-  const speaker = useRef(new SystemSpeaker());
   const recognizer = useRef<SystemRecognizer | null>(null);
   const recording = useRef<Recording | null>(null);
-  const player = useRef<HTMLAudioElement | null>(null);
   const session = useRef(0);
   const liveLoop = useRef(false);
   const meterTimer = useRef<number | null>(null);
@@ -100,7 +99,6 @@ export function LiveView({ boot, notify, refresh }: ViewProps) {
     void listMicrophones()
       .then(setMics)
       .catch(() => setMics([]));
-    const speakerRef = speaker.current;
     const recorderRef = recording;
     return () => {
       session.current += 1;
@@ -109,8 +107,7 @@ export function LiveView({ boot, notify, refresh }: ViewProps) {
       recorderRef.current?.cancel();
       recorderRef.current = null;
       recognizer.current?.abort();
-      speakerRef.cancel();
-      player.current?.pause();
+      voicePlayer.stop();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -162,7 +159,7 @@ export function LiveView({ boot, notify, refresh }: ViewProps) {
             rec.cancel();
             return null;
           }
-          speaker.current.cancel();
+          voicePlayer.stop();
           return rec.stop();
         },
       };
@@ -192,48 +189,33 @@ export function LiveView({ boot, notify, refresh }: ViewProps) {
   };
 
   const speak = async (text: string): Promise<boolean> => {
-    const useSystem = voice.ttsProvider !== 'openai-tts' && Boolean(caps?.synthesis);
     setPhase('speaking');
-    if (useSystem) {
-      const barge = voice.bargeIn && mode === 'live' ? await startBargeMonitor() : null;
-      await speaker.current.speak(text, {
-        voiceURI: voice.ttsVoice,
-        rate: voiceRate,
-        volume: voiceVolume,
-      });
-      if (barge) {
-        const heard = await barge.stop();
-        if (heard) {
-          void handleAudio(heard);
-          return false;
-        }
+    const barge = voice.bargeIn && mode === 'live' ? await startBargeMonitor() : null;
+    const ok = await voicePlayer.speak(text, {
+      id: `live-${Date.now()}`,
+      ttsProvider: voice.ttsProvider,
+      voiceURI: voice.ttsVoice,
+      rate: voiceRate,
+      volume: voiceVolume,
+    });
+    if (barge) {
+      const heard = await barge.stop();
+      if (heard) {
+        voicePlayer.stop();
+        void handleAudio(heard);
+        return false;
       }
-      return true;
     }
-
-    try {
-      const clip = await api.post<{ mime: string; audioBase64: string }>('/live/speak', {
-        text,
-        voice: voice.ttsVoice ?? undefined,
-        rate: voiceRate,
-      });
-      const audio = new Audio(`data:${clip.mime};base64,${clip.audioBase64}`);
-      audio.volume = Math.max(0, Math.min(1, voiceVolume));
-      player.current = audio;
-      await new Promise<void>((resolve) => {
-        audio.onended = () => resolve();
-        audio.onerror = () => resolve();
-        void audio.play().catch(() => resolve());
-      });
-      player.current = null;
-      return true;
-    } catch (cause) {
+    if (!ok) {
+      const snap = voicePlayer.getSnapshot();
       setError(
-        `Cloud speech failed (${(cause as Error).message}). Switch to the system voices in Settings → Voice to talk offline.`,
+        snap.error ??
+          'Speech output failed. Check system voices in Windows Settings, install Piper TTS, or add an OpenAI key.',
       );
       setPhase('error');
       return false;
     }
+    return true;
   };
 
   const handleUtterance = async (raw: string) => {
@@ -368,9 +350,7 @@ export function LiveView({ boot, notify, refresh }: ViewProps) {
   const interrupt = () => {
     session.current += 1;
     liveLoop.current = false;
-    speaker.current.cancel();
-    player.current?.pause();
-    player.current = null;
+    voicePlayer.stop();
     cancelCapture();
     setTurns((current) => [...current, { who: 'kaal', text: '— interrupted —', at: Date.now() }]);
   };
@@ -385,14 +365,19 @@ export function LiveView({ boot, notify, refresh }: ViewProps) {
   };
 
   const testVoice = async () => {
-    if (!caps?.synthesis) {
-      notify('No system speech voice is available on this machine.', 'error');
-      return;
-    }
-    await speaker.current.speak(
+    const ok = await voicePlayer.speak(
       'KAAL voice check. This is the voice that will read your answers.',
-      { voiceURI: voice.ttsVoice, rate: voiceRate, volume: voiceVolume },
+      {
+        id: 'live-test',
+        ttsProvider: voice.ttsProvider,
+        voiceURI: voice.ttsVoice,
+        rate: voiceRate,
+        volume: voiceVolume,
+      },
     );
+    if (!ok) {
+      notify(voicePlayer.getSnapshot().error ?? 'No speech voice is available on this machine.', 'error');
+    }
   };
 
   const engine = activeEngine ?? resolveEngine();
@@ -578,7 +563,7 @@ export function LiveView({ boot, notify, refresh }: ViewProps) {
                 </select>
                 <button
                   className="btn small"
-                  disabled={!caps?.synthesis}
+                  disabled={!caps?.synthesis && !status?.localTts?.available && !status?.openaiKey}
                   onClick={() => void testVoice()}
                 >
                   Test
@@ -671,8 +656,9 @@ export function LiveView({ boot, notify, refresh }: ViewProps) {
               <dt>Synthesis</dt>
               <dd>
                 {caps?.synthesis
-                  ? `${caps.voices.length} system voice${caps.voices.length === 1 ? '' : 's'}`
-                  : 'unavailable'}
+                  ? `${caps.voices.length} browser voice${caps.voices.length === 1 ? '' : 's'}`
+                  : 'no browser voices'}
+                {status?.localTts?.available ? ` · local: ${status.localTts.engine}` : ''}
               </dd>
               <dt>Recognition</dt>
               <dd>

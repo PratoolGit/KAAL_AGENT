@@ -50,8 +50,11 @@ export function HomeView({
     void load<{ configured: IntegrationRow[] }>('/integrations', (d) => setIntegrations(d.configured), true);
     void load<{ executions: ActivityRow[] }>('/activity?limit=4', (d) => setActivity(d.executions), true);
     void load<{ automations: AutomationRow[] }>('/automations', (d) => setAutomations(d.automations));
-    void load<{ local?: { available: boolean }; openai?: boolean }>('/voice/status', (d) =>
-      setVoiceStatus({ localAvailable: d.local?.available, openaiConfigured: d.openai }),
+    void load<{
+      localTts?: { available: boolean };
+      openaiKey?: boolean;
+    }>('/voice/status', (d) =>
+      setVoiceStatus({ localAvailable: d.localTts?.available, openaiConfigured: d.openaiKey }),
     );
   }, []);
 
@@ -92,9 +95,11 @@ export function HomeView({
             <span>{connected.length} integration{connected.length === 1 ? '' : 's'}</span>
             <span className="dim">·</span>
             <span>
-              {settings.voice.ttsProvider !== 'openai-tts' || voiceStatus?.openaiConfigured
+              {voiceStatus?.localAvailable || voiceStatus?.openaiConfigured
                 ? 'Voice ready'
-                : 'Voice needs key'}
+                : settings.voice.ttsProvider === 'openai-tts'
+                  ? 'Voice needs key'
+                  : 'Browser voice'}
             </span>
             {scheduled.length > 0 && (
               <>

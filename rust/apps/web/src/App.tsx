@@ -402,7 +402,7 @@ export default function App() {
       )}
       <aside className={`sidebar ${mobileNavOpen ? 'open' : ''}`}>
         <div className="brand">
-          <div className="brand-mark">K</div>
+          <img src="/kaal-icon.png" alt="KAAL" className="brand-logo" />
           <div className="brand-text">
             <div className="brand-title">KAAL</div>
             <div className="brand-sub">Personal OS</div>

@@ -445,32 +445,42 @@ export function IntegrationsView({ notify, refresh }: ViewProps) {
 
             {tab === 'signin' && supportsOAuth && (
               <>
-                <Field label="OAuth client id" hint="From your provider's app console.">
-                  <input
-                    className="input"
-                    value={clientId}
-                    onChange={(event) => setClientId(event.target.value)}
-                  />
-                </Field>
-                <Field label="OAuth client secret">
-                  <input
-                    className="input"
-                    type="password"
-                    value={clientSecret}
-                    onChange={(event) => setClientSecret(event.target.value)}
-                  />
-                </Field>
                 <div className="banner info">
                   <Icon name="shield" size={16} />
                   <span>
-                    KAAL opens the provider's consent page, then exchanges the code on this machine
-                    with PKCE. The refresh token goes straight to the credential vault. Add{' '}
-                    <span className="mono">
-                      {window.location.origin}/api/integrations/oauth/callback
-                    </span>{' '}
-                    as an allowed redirect URI.
+                    One-click sign-in uses PKCE and stores refresh tokens strictly inside your OS
+                    credential vault. For self-hosted builds without a KAAL-managed app, expand
+                    Developer configuration below or use the token tab.
                   </span>
                 </div>
+                <details>
+                  <summary className="small muted" style={{ cursor: 'pointer', fontWeight: 500 }}>
+                    Advanced: Developer / self-hosted OAuth app credentials
+                  </summary>
+                  <div className="stack" style={{ gap: 10, marginTop: 10 }}>
+                    <Field label="OAuth client id" hint="From your provider's app console.">
+                      <input
+                        className="input"
+                        value={clientId}
+                        onChange={(event) => setClientId(event.target.value)}
+                      />
+                    </Field>
+                    <Field label="OAuth client secret">
+                      <input
+                        className="input"
+                        type="password"
+                        value={clientSecret}
+                        onChange={(event) => setClientSecret(event.target.value)}
+                      />
+                    </Field>
+                    <div className="hint">
+                      Allowed redirect URI:{' '}
+                      <span className="mono">
+                        {window.location.origin}/api/integrations/oauth/callback
+                      </span>
+                    </div>
+                  </div>
+                </details>
               </>
             )}
 

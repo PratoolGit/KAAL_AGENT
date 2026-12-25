@@ -180,7 +180,7 @@ const notify = vi.fn();
 const refresh = vi.fn(async () => undefined);
 
 describe('GoogleAccountView', () => {
-  it('asks for a client id when none is configured', async () => {
+  it('keeps manual OAuth client fields tucked behind Advanced when unconfigured', async () => {
     accountResponse = account({
       configured: false,
       clientId: null,
@@ -189,7 +189,9 @@ describe('GoogleAccountView', () => {
       configError: 'Google sign-in needs an OAuth client id.',
     });
     render(<GoogleAccountView notify={notify} refresh={refresh} />);
-    await screen.findByText(/Add the OAuth client id from your Google Cloud project/i);
+    await screen.findByText(/One-click Google sign-in requires a KAAL-managed OAuth app/i);
+    // Open the Advanced self-hosted developer disclosure to configure a custom client.
+    fireEvent.click(screen.getByText(/Advanced: Self-hosted \/ Developer OAuth client/i));
     expect(screen.getByPlaceholderText(/apps\.googleusercontent\.com/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Save client' })).toBeInTheDocument();
     // No connect button until a client id exists.

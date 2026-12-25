@@ -2,6 +2,13 @@
 
 Updated: 2026-12-24 · version 0.3.0 (next: 0.4.0)
 
+## Critical UI, Voice Output, App Emblem & Consumer OAuth Repair (Dec 2026)
+
+- **App emblem (`rust/apps/desktop/src-tauri/icons/*`, `rust/apps/web/public/{kaal-icon.png,favicon.png}`, `index.html`, `App.tsx`, `Chat.tsx`, `Wizard.tsx`, `styles.css`)**: Generated full Tauri icon set (`32x32.png`, `128x128.png`, `128x128@2x.png`, `icon.png`, multi-size `icon.ico`) plus web favicon and avatar from the uploaded futuristic KAAL emblem; harmonized default dark theme and orb tokens subtly with its `#07080D` obsidian base and violet `#A855F7` → cyan `#00D4FF` accent.
+- **Nocturne design system (`styles.css`, `KaalOrb.tsx`, `Home.tsx`, `Chat.tsx`, `Live.tsx`, `icons.tsx`, `docs/UI_REDESIGN.md`)**: Command-center Home, unboxed 760px editorial Chat, collapsible rail (`Ctrl+B` / `⌘B`), harmonic SVG orb, and Lucide-style stroke icons.
+- **Voice output & free local TTS (`crates/kaal-voice/src/local_tts.rs`, `apps/api/src/routes.rs`, `apps/web/src/voice/{speech.ts,player.ts}`, `Chat.tsx`, `Live.tsx`, `Settings.tsx`)**: Added backend offline synthesis via auto-discovered **Piper TTS** and hidden-window **Windows SAPI** (UTF-8 text strictly on stdin, `CREATE_NO_WINDOW`, no shell interpolation). Exposed `localTts` at top level of `/api/voice/status` (preserving existing `capabilities.providers` contract). Fixed `/api/live/speak` and `/api/voice/synthesize` fallback chain (`OpenAI → Piper → Windows SAPI → { useSystemTts: true }`). Replaced broken `new Audio("data:...")` paths with singleton `voicePlayer` + `useVoicePlayback()` featuring Markdown stripping, sentence chunking, Blob URL cleanup, zero overlapping playback, Pause/Resume/Stop controls, and speaking/loading/error indicators.
+- **Consumer-first OAuth UX (`GoogleAccount.tsx`, `Integrations.tsx`, `docs/PRODUCTION_OAUTH.md`)**: Removed raw `Client ID` / `Client Secret` fields from default user-facing screens; tucked self-hosted/developer credentials behind collapsed **Advanced** disclosures and documented centralized OAuth broker architecture and provider verification requirements. No hardcoded secrets.
+
 ## UI/UX transformation, approvals, task control & security hardening (Dec 2026)
 
 - **Design system & Figma**: Created Figma file `KAAL Design System & Concepts` with token collections (`KAAL Primitives`, `KAAL Color`, `KAAL Layout`) and three visual direction concepts (`Obsidian Atelier`, `Quartz Minimal`, `Copper Studio`), plus an interactive Dark/Light preview.

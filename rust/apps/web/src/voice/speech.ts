@@ -1,10 +1,10 @@
 /**
- * Voice capability layer.
+ * Voice capability & synthesis layer.
  *
- * Speech synthesis uses the voices installed in Windows through the webview's
- * `speechSynthesis`, so speaking works with no API key and no network. Speech
- * recognition is *not* part of WebView2, so recognition availability is probed
- * at runtime and never assumed.
+ * Speech synthesis strips Markdown, splits long text into natural sentence chunks
+ * (preventing Chromium/WebView2 silent truncation), pins utterances against GC,
+ * resumes paused speech engines, and supports reliable Blob-URL audio playback
+ * with zero memory leaks.
  */
 
 export interface VoiceCapabilities {
@@ -58,11 +58,69 @@ export function hasRecognition(): boolean {
   return recognitionCtor() !== null;
 }
 
+/** Convert Markdown prose to clean speakable text so TTS sounds natural. */
+export function stripMarkdownForSpeech(raw: string): string {
+  return raw
+    .replace(/```[\s\S]*?```/g, ' Code block omitted. ')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/https?:\/\/\S+/g, ' link ')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/^\s*[-*•>]\s+/gm, '')
+    .replace(/(\*\*|__|\*|_|~~)/g, '')
+    .replace(/\|/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+/** Split long text into natural sentence chunks under Chromium's silent-drop cap. */
+export function splitIntoSpeechChunks(text: string, maxLen = 190): string[] {
+  const cleaned = text.trim();
+  if (!cleaned) return [];
+  if (cleaned.length <= maxLen) return [cleaned];
+
+  const sentences = cleaned.match(/[^.!?\n]+[.!?\n]*/g) ?? [cleaned];
+  const chunks: string[] = [];
+  let current = '';
+
+  for (const rawSentence of sentences) {
+    const sentence = rawSentence.trim();
+    if (!sentence) continue;
+    if ((current ? `${current} ${sentence}` : sentence).length <= maxLen) {
+      current = current ? `${current} ${sentence}` : sentence;
+      continue;
+    }
+    if (current) {
+      chunks.push(current);
+      current = '';
+    }
+    if (sentence.length <= maxLen) {
+      current = sentence;
+    } else {
+      // Split overly long sentence on word boundaries.
+      const words = sentence.split(/\s+/);
+      let part = '';
+      for (const word of words) {
+        if ((part ? `${part} ${word}` : word).length <= maxLen) {
+          part = part ? `${part} ${word}` : word;
+        } else {
+          if (part) chunks.push(part);
+          part = word;
+        }
+      }
+      if (part) current = part;
+    }
+  }
+  if (current) chunks.push(current);
+  return chunks;
+}
+
 /**
  * Voices load asynchronously in Chromium; resolve once they arrive or after a
  * short timeout so the UI never hangs waiting for an empty list.
  */
-export function loadVoices(timeoutMs = 1200): Promise<SpeechSynthesisVoice[]> {
+export function loadVoices(timeoutMs = 1500): Promise<SpeechSynthesisVoice[]> {
   if (!hasSynthesis()) return Promise.resolve([]);
   const existing = window.speechSynthesis.getVoices();
   if (existing.length > 0) return Promise.resolve(sortVoices(existing));
@@ -94,11 +152,11 @@ export async function detectCapabilities(): Promise<VoiceCapabilities> {
   const recognition = hasRecognition();
   if (!synthesis) {
     notes.push(
-      'This webview does not expose speech synthesis, so KAAL cannot read replies aloud here.',
+      'This webview does not expose browser speech synthesis; KAAL will use its local backend synthesizer when available.',
     );
   } else if (voices.length === 0) {
     notes.push(
-      'No speech voices are installed. Add voices in Windows Settings → Time & language → Speech.',
+      'No browser speech voices were listed. KAAL will fall back to Windows SAPI or Piper TTS if available.',
     );
   }
   if (!recognition) {
@@ -120,52 +178,125 @@ export interface SpeakOptions {
   volume?: number;
   onStart?: () => void;
   onEnd?: () => void;
+  onError?: (message: string) => void;
 }
 
 export class SystemSpeaker {
   private current: SpeechSynthesisUtterance | null = null;
   private cancelled = false;
+  private activeRun = 0;
 
   get speaking(): boolean {
     return this.current !== null;
   }
 
-  /** Speak one chunk and resolve when playback ends or is cancelled. */
-  speak(text: string, options: SpeakOptions = {}): Promise<void> {
-    const trimmed = text.trim();
-    if (!hasSynthesis() || !trimmed) return Promise.resolve();
+  /** Speak text in reliable sentence-sized chunks and resolve when done or cancelled. */
+  async speak(text: string, options: SpeakOptions = {}): Promise<void> {
+    const clean = stripMarkdownForSpeech(text);
+    if (!hasSynthesis() || !clean) {
+      options.onEnd?.();
+      return;
+    }
+    const synth = window.speechSynthesis;
+    const wasActive = this.current !== null || Boolean(synth.speaking);
     this.cancel();
     this.cancelled = false;
+    const runId = ++this.activeRun;
+
+    // WebView2/Chrome silently drops an utterance queued synchronously right after cancel().
+    if (wasActive) {
+      await new Promise((r) => window.setTimeout(r, 40));
+      if (this.cancelled || runId !== this.activeRun) return;
+    }
+
+    const chunks = splitIntoSpeechChunks(clean);
+    const voices = synth.getVoices();
+    const selected =
+      (options.voiceURI ? voices.find((v) => v.voiceURI === options.voiceURI) : undefined) ??
+      voices.find((v) => v.localService && v.lang?.toLowerCase().startsWith('en')) ??
+      voices.find((v) => v.lang?.toLowerCase().startsWith('en')) ??
+      voices[0];
+
+    let started = false;
+    for (const chunk of chunks) {
+      if (this.cancelled || runId !== this.activeRun) break;
+      await this.speakChunk(chunk, selected, options, () => {
+        if (!started) {
+          started = true;
+          options.onStart?.();
+        }
+      });
+    }
+    if (runId === this.activeRun) {
+      this.current = null;
+      options.onEnd?.();
+    }
+  }
+
+  private speakChunk(
+    chunk: string,
+    voice: SpeechSynthesisVoice | undefined,
+    options: SpeakOptions,
+    onFirstStart: () => void,
+  ): Promise<void> {
     return new Promise<void>((resolve) => {
-      const utterance = new SpeechSynthesisUtterance(trimmed);
-      const voices = window.speechSynthesis.getVoices();
-      const selected = options.voiceURI
-        ? voices.find((voice) => voice.voiceURI === options.voiceURI)
-        : undefined;
-      if (selected) utterance.voice = selected;
+      const synth = window.speechSynthesis;
+      const utterance = new SpeechSynthesisUtterance(chunk);
+      if (voice) utterance.voice = voice;
       utterance.rate = clamp(options.rate ?? 1, 0.5, 2);
       utterance.volume = clamp(options.volume ?? 1, 0, 1);
-      utterance.onstart = () => options.onStart?.();
+
+      let settled = false;
       let guard = 0;
-      const done = () => {
+      const done = (errorMessage?: string) => {
+        if (settled) return;
+        settled = true;
         window.clearTimeout(guard);
         if (this.current === utterance) this.current = null;
-        options.onEnd?.();
+        if (errorMessage && !this.cancelled) options.onError?.(errorMessage);
         resolve();
       };
-      utterance.onend = done;
-      utterance.onerror = done;
+
+      utterance.onstart = onFirstStart;
+      utterance.onend = () => done();
+      utterance.onerror = (event: SpeechSynthesisErrorEvent | Event) => {
+        const code = 'error' in event ? String(event.error ?? '') : '';
+        if (code === 'interrupted' || code === 'canceled') {
+          done();
+        } else {
+          done(code ? `Browser speech error: ${code}` : 'Browser speech playback failed.');
+        }
+      };
+
       this.current = utterance;
-      window.speechSynthesis.speak(utterance);
-      // Chromium occasionally drops the end event for very short strings.
+      try {
+        synth.resume?.();
+        synth.speak(utterance);
+      } catch (err) {
+        done((err as Error).message || 'Speech synthesis threw an error.');
+        return;
+      }
+
+      // Guard against dropped end events on very short utterances.
       guard = window.setTimeout(() => {
-        if (this.current === utterance && !window.speechSynthesis.speaking) done();
-      }, Math.max(4000, trimmed.length * 90));
+        if (this.current === utterance && !synth.speaking && !synth.paused) {
+          done();
+        }
+      }, Math.max(4500, chunk.length * 110));
     });
+  }
+
+  pause() {
+    if (hasSynthesis()) window.speechSynthesis.pause?.();
+  }
+
+  resume() {
+    if (hasSynthesis()) window.speechSynthesis.resume?.();
   }
 
   cancel() {
     this.cancelled = true;
+    this.activeRun += 1;
     this.current = null;
     if (hasSynthesis()) window.speechSynthesis.cancel();
   }
@@ -173,6 +304,17 @@ export class SystemSpeaker {
   get wasCancelled(): boolean {
     return this.cancelled;
   }
+}
+
+/** Decode base64 audio bytes into an object URL (safer than giant data URIs). */
+export function base64ToBlobUrl(base64: string, mime: string): string {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  const blob = new Blob([bytes], { type: mime || 'audio/wav' });
+  return URL.createObjectURL(blob);
 }
 
 export interface RecognitionHandlers {

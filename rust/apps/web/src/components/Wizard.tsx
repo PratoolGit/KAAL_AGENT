@@ -90,6 +90,11 @@ export function Wizard({
       {step === 0 && (
         <div className="stack">
           <div className="wizard-hero">
+            <img
+              src="/kaal-icon.png"
+              alt="KAAL"
+              className="wizard-emblem"
+            />
             <h1>Your personal AI operating assistant</h1>
             <p>
               KAAL runs locally, stores conversations and memories in SQLite on your computer, and

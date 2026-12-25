@@ -3,12 +3,14 @@
 //! reported by the UI as its own provider.
 
 pub mod local;
+pub mod local_tts;
 pub mod providers;
 pub mod session;
 pub mod vad;
 pub mod wake;
 
 pub use local::{LocalWhisper, LocalWhisperStatus};
+pub use local_tts::LocalTtsStatus;
 pub use providers::{
     AudioClip, AudioInput, OpenAiTts, OpenAiWhisper, PlaybackRequest, SpeechToText, TextToSpeech,
     Transcript, Voice,

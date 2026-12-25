@@ -6,7 +6,7 @@ import { Badge, Empty, Spinner, formatTime, riskTone } from '../components/ui';
 import { Markdown } from '../components/Markdown';
 import { Icon } from '../icons';
 import { useDictation } from '../voice/useDictation';
-import { SystemSpeaker, detectCapabilities } from '../voice/speech';
+import { useVoicePlayback, voicePlayer } from '../voice/player';
 
 interface Pending {
   text: string;
@@ -55,7 +55,7 @@ export function ChatView({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [attachment, setAttachment] = useState<{ name: string; content: string } | null>(null);
   const abort = useRef<AbortController | null>(null);
-  const speaker = useRef(new SystemSpeaker());
+  const playback = useVoicePlayback();
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const fileInput = useRef<HTMLInputElement | null>(null);
   const didAutoSend = useRef(false);
@@ -66,25 +66,19 @@ export function ChatView({
     onError: (message) => notify(message, 'error'),
   });
 
-  /** Read an assistant reply aloud with the installed voices (or the cloud voice). */
-  const speak = async (text: string) => {
+  /** Read an assistant reply aloud through the unified player (backend WAV + browser fallback). */
+  const speak = async (text: string, messageId?: string) => {
     if (!text.trim()) return;
-    const caps = await detectCapabilities();
-    if (caps.synthesis) {
-      await speaker.current.speak(text, {
-        voiceURI: boot.settings.voice.ttsVoice,
-        rate: boot.settings.voice.speechRate,
-        volume: boot.settings.voice.volume,
-      });
-      return;
-    }
-    try {
-      const clip = await api.post<{ mime: string; audioBase64: string }>('/live/speak', { text });
-      const audio = new Audio(`data:${clip.mime};base64,${clip.audioBase64}`);
-      audio.volume = boot.settings.voice.volume ?? 1;
-      await audio.play();
-    } catch (error) {
-      notify(`Speech unavailable: ${(error as Error).message}`, 'error');
+    const ok = await voicePlayer.speak(text, {
+      id: messageId,
+      ttsProvider: boot.settings.voice.ttsProvider,
+      voiceURI: boot.settings.voice.ttsVoice,
+      rate: boot.settings.voice.speechRate,
+      volume: boot.settings.voice.volume,
+    });
+    if (!ok) {
+      const snap = voicePlayer.getSnapshot();
+      if (snap.error) notify(snap.error, 'error');
     }
   };
 
@@ -430,7 +424,13 @@ export function ChatView({
 
           {messages.map((message, index) => (
             <div key={message.id} className={`msg ${message.role}`}>
-              <div className="avatar">{message.role === 'user' ? 'You' : 'K'}</div>
+              <div className="avatar">
+                {message.role === 'user' ? (
+                  'You'
+                ) : (
+                  <img src="/kaal-icon.png" alt="KAAL" className="avatar-img" />
+                )}
+              </div>
               <div style={{ minWidth: 0, maxWidth: 'min(760px, 100%)' }}>
                 <div className="bubble">
                   {message.role === 'assistant' ? (
@@ -443,6 +443,15 @@ export function ChatView({
                   {message.model && <Badge tone="violet">{message.model}</Badge>}
                   <span>{formatTime(message.createdAt)}</span>
                   {message.status !== 'complete' && <Badge tone="amber">{message.status}</Badge>}
+                  {message.role === 'assistant' && playback.activeId === message.id && playback.state === 'loading' && (
+                    <Badge tone="cyan">Preparing audio…</Badge>
+                  )}
+                  {message.role === 'assistant' && playback.activeId === message.id && playback.state === 'speaking' && (
+                    <Badge tone="green">Speaking{playback.engine ? ` · ${playback.engine}` : ''}</Badge>
+                  )}
+                  {message.role === 'assistant' && playback.activeId === message.id && playback.state === 'paused' && (
+                    <Badge tone="amber">Paused</Badge>
+                  )}
                   <span className="msg-actions">
                     <button
                       className="icon-btn"
@@ -452,16 +461,46 @@ export function ChatView({
                     >
                       <Icon name={copiedId === message.id ? 'check' : 'copy'} size={12} />
                     </button>
-                    {message.role === 'assistant' && (
-                      <button
-                        className="icon-btn"
-                        style={{ width: 24, height: 24 }}
-                        aria-label="Read aloud"
-                        onClick={() => void speak(message.content)}
-                      >
-                        <Icon name="live" size={12} />
-                      </button>
-                    )}
+                    {message.role === 'assistant' &&
+                      (playback.activeId === message.id &&
+                      (playback.state === 'speaking' || playback.state === 'paused' || playback.state === 'loading') ? (
+                        <>
+                          {playback.state !== 'loading' && (
+                            <button
+                              className="icon-btn"
+                              style={{ width: 24, height: 24 }}
+                              aria-label={playback.state === 'paused' ? 'Resume speech' : 'Pause speech'}
+                              title={playback.state === 'paused' ? 'Resume' : 'Pause'}
+                              onClick={() =>
+                                playback.state === 'paused'
+                                  ? voicePlayer.resume()
+                                  : voicePlayer.pause()
+                              }
+                            >
+                              <Icon name={playback.state === 'paused' ? 'play' : 'clock'} size={12} />
+                            </button>
+                          )}
+                          <button
+                            className="icon-btn"
+                            style={{ width: 24, height: 24 }}
+                            aria-label="Stop speech"
+                            title="Stop"
+                            onClick={() => voicePlayer.stop()}
+                          >
+                            <Icon name="stop" size={12} />
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          className="icon-btn"
+                          style={{ width: 24, height: 24 }}
+                          aria-label="Read aloud"
+                          title="Read aloud"
+                          onClick={() => void speak(message.content, message.id)}
+                        >
+                          <Icon name="live" size={12} />
+                        </button>
+                      ))}
                     {message.role === 'user' && (
                       <button
                         className="icon-btn"
@@ -491,7 +530,9 @@ export function ChatView({
 
           {pending && (
             <div className="msg assistant">
-              <div className="avatar">K</div>
+              <div className="avatar">
+                <img src="/kaal-icon.png" alt="KAAL" className="avatar-img" />
+              </div>
               <div style={{ minWidth: 220, maxWidth: 'min(760px, 100%)' }}>
                 <div className="bubble">
                   {pending.reasoning && (

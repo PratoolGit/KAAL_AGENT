@@ -223,26 +223,62 @@ export function GoogleAccountView({ notify, refresh }: Pick<ViewProps, 'notify' 
             <div className="banner info">
               <Icon name="shield" size={16} />
               <span>
-                Add the OAuth client id from your Google Cloud project. It is not a secret; the
-                optional client secret is stored in the OS credential vault, never in a
-                configuration file or the page.
+                One-click Google sign-in requires a KAAL-managed OAuth app on the backend. This
+                self-hosted/unsigned build does not ship preconfigured Google credentials yet.
               </span>
             </div>
-            <details>
-              <summary className="small muted" style={{ cursor: 'pointer' }}>
-                Google Cloud setup
+            <details open={editingClient} onToggle={(event) => setEditingClient(event.currentTarget.open)}>
+              <summary className="small muted" style={{ cursor: 'pointer', fontWeight: 500 }}>
+                Advanced: Self-hosted / Developer OAuth client
               </summary>
-              <ol className="hint" style={{ paddingLeft: 16, margin: '6px 0 0' }}>
-                <li>Google Cloud Console → APIs &amp; Services → enable Gmail, Drive or Calendar as needed.</li>
-                <li>OAuth consent screen → add yourself as a test user (or publish the app).</li>
-                <li>Credentials → Create credentials → OAuth client ID → type “Desktop app”.</li>
-                <li>Paste the client id below. The redirect stays on 127.0.0.1 with an ephemeral port.</li>
-              </ol>
+              <div className="stack" style={{ gap: 12, marginTop: 10 }}>
+                <ol className="hint" style={{ paddingLeft: 16, margin: 0 }}>
+                  <li>Google Cloud Console → APIs &amp; Services → enable Gmail, Drive, Calendar or Sheets.</li>
+                  <li>OAuth consent screen → add yourself as a test user (or publish the app).</li>
+                  <li>Credentials → Create credentials → OAuth client ID → type “Desktop app”.</li>
+                  <li>Paste the client id below. Redirects stay on 127.0.0.1 with an ephemeral port.</li>
+                </ol>
+                <div className="grid cols-2" style={{ gap: 10 }}>
+                  <Field label="OAuth client id" hint={account.clientId ? `Using ${account.clientId}` : undefined}>
+                    <input
+                      className="input"
+                      value={clientId}
+                      placeholder="000000-abc.apps.googleusercontent.com"
+                      onChange={(event) => setClientId(event.target.value)}
+                    />
+                  </Field>
+                  <Field
+                    label="Client secret (optional)"
+                    hint={account.hasClientSecret ? 'A secret is already stored in the vault.' : 'Only for “Web application” clients.'}
+                  >
+                    <input
+                      className="input"
+                      type="password"
+                      value={clientSecret}
+                      onChange={(event) => setClientSecret(event.target.value)}
+                    />
+                  </Field>
+                  <div className="row" style={{ gap: 6 }}>
+                    <button
+                      className="btn primary small"
+                      disabled={busy === 'client' || !clientId.trim()}
+                      onClick={() => void saveClient()}
+                    >
+                      {busy === 'client' ? 'Saving…' : 'Save client'}
+                    </button>
+                    {account.clientSource && (
+                      <span className="small dim">
+                        Source: {CLIENT_SOURCE[account.clientSource] ?? account.clientSource}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </div>
             </details>
           </>
         )}
 
-        {(!configured || editingClient) && (
+        {configured && editingClient && (
           <div className="grid cols-2" style={{ gap: 10 }}>
             <Field label="OAuth client id" hint={account.clientId ? `Using ${account.clientId}` : undefined}>
               <input

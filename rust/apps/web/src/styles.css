@@ -6,11 +6,11 @@
    ========================================================================== */
 
 :root {
-  --bg: #09090b;
-  --rail: #0c0c0f;
-  --surface: #111115;
-  --surface-elevated: #17171c;
-  --surface-hover: #1d1d24;
+  --bg: #07080d;
+  --rail: #0a0b11;
+  --surface: #10121a;
+  --surface-elevated: #161923;
+  --surface-hover: #1d212e;
   --line: rgba(255, 255, 255, 0.07);
   --line-subtle: rgba(255, 255, 255, 0.045);
   --line-strong: rgba(255, 255, 255, 0.13);
@@ -22,16 +22,16 @@
 
   /* Monochrome CTA (Vercel / Linear style) */
   --cta-bg: #fafafa;
-  --cta-ink: #09090b;
+  --cta-ink: #07080d;
   --cta-hover: #e4e4e7;
 
-  /* Presence accent — used strictly for KAAL orb, streaming, active rings */
-  --accent: #7c8cff;
-  --accent-soft: rgba(124, 140, 255, 0.12);
-  --cyan: #38bdf8;
-  --cyan-soft: rgba(56, 189, 248, 0.12);
-  --violet: #8b95ff;
-  --violet-soft: rgba(139, 149, 255, 0.12);
+  /* Presence accent — harmonized with KAAL emblem (violet -> cyan) */
+  --accent: #a855f7;
+  --accent-soft: rgba(168, 85, 247, 0.14);
+  --cyan: #22d3ee;
+  --cyan-soft: rgba(34, 211, 238, 0.12);
+  --violet: #b26ff8;
+  --violet-soft: rgba(168, 85, 247, 0.13);
 
   /* Semantic */
   --green: #34d399;
@@ -42,9 +42,9 @@
   --red-soft: rgba(248, 113, 113, 0.11);
 
   /* Orb tokens */
-  --orb-primary: #7c8cff;
-  --orb-secondary: #38bdf8;
-  --orb-highlight: #eef2ff;
+  --orb-primary: #a855f7;
+  --orb-secondary: #00d4ff;
+  --orb-highlight: #f3e8ff;
 
   --radius-xl: 18px;
   --radius-lg: 14px;
@@ -245,6 +245,24 @@ button {
   font-weight: 750;
   flex: none;
   letter-spacing: -0.02em;
+}
+
+.brand-logo {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  object-fit: cover;
+  flex: none;
+  box-shadow: 0 0 12px rgba(168, 85, 247, 0.28);
+}
+
+.wizard-emblem {
+  width: 56px;
+  height: 56px;
+  border-radius: 14px;
+  object-fit: cover;
+  margin-bottom: 10px;
+  box-shadow: 0 0 24px rgba(168, 85, 247, 0.3), 0 0 1px rgba(255, 255, 255, 0.25);
 }
 
 .brand-text {
@@ -1453,14 +1471,20 @@ button {
   width: 24px;
   height: 24px;
   border-radius: 7px;
-  background: var(--cta-bg);
-  color: var(--cta-ink);
-  font-size: 11px;
-  font-weight: 750;
+  background: transparent;
+  overflow: hidden;
   display: grid;
   place-items: center;
   flex: none;
   margin-top: 2px;
+}
+
+.avatar-img {
+  width: 100%;
+  height: 100%;
+  border-radius: 7px;
+  object-fit: cover;
+  display: block;
 }
 
 /* Unboxed editorial prose for assistant replies */

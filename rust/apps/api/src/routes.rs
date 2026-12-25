@@ -1911,8 +1911,10 @@ async fn voice_status(
         system_tts: query.system_tts,
         system_stt: query.system_stt,
     });
+    let local_tts = kaal_voice::local_tts::discover(&state.data_dir);
     Ok(Json(json!({
         "capabilities": capabilities,
+        "localTts": local_tts,
         "preferences": voice,
         "openaiKey": has_key,
         "wakeWord": voice.wake_word,
@@ -2035,29 +2037,74 @@ struct SynthesizeBody {
     voice: Option<String>,
     #[serde(default)]
     rate: Option<f32>,
+    #[serde(default)]
+    prefer_local: Option<bool>,
+}
+
+async fn synthesize_with_fallback(
+    state: &Arc<AppState>,
+    text: &str,
+    voice: Option<&str>,
+    rate: f32,
+    prefer_local: bool,
+) -> std::result::Result<(kaal_voice::AudioClip, &'static str), String> {
+    if !prefer_local && let Some(key) = openai_voice_key(state).await {
+        let tts = kaal_voice::providers::OpenAiTts::new(
+            state.http.clone(),
+            "https://api.openai.com/v1",
+            key,
+            "gpt-4o-mini-tts",
+        );
+        match tts.synthesize(text, voice, rate).await {
+            Ok(clip) => return Ok((clip, "openai-tts")),
+            Err(error) => {
+                tracing::warn!("OpenAI TTS failed, trying local fallback: {error}");
+            }
+        }
+    }
+    match kaal_voice::local_tts::synthesize(&state.data_dir, text, voice, rate).await {
+        Ok(clip) => {
+            let engine = if kaal_voice::local_tts::discover(&state.data_dir)
+                .engine
+                .as_deref()
+                == Some("piper")
+            {
+                "piper"
+            } else {
+                "windows-sapi"
+            };
+            Ok((clip, engine))
+        }
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 async fn synthesize(
     State(state): State<Arc<AppState>>,
     Json(body): Json<SynthesizeBody>,
 ) -> ApiResult {
-    let key = openai_voice_key(&state)
-        .await
-        .ok_or_else(|| KaalError::Config("cloud speech needs an OpenAI provider key".into()))?;
-    let tts = kaal_voice::providers::OpenAiTts::new(
-        state.http.clone(),
-        "https://api.openai.com/v1",
-        key,
-        "gpt-4o-mini-tts",
-    );
     let rate = body.rate.unwrap_or(state.settings.read().voice.speech_rate);
-    let clip = tts
-        .synthesize(&body.text, body.voice.as_deref(), rate)
-        .await?;
-    Ok(Json(json!({
-        "mime": clip.mime,
-        "audioBase64": base64::engine::general_purpose::STANDARD.encode(&clip.bytes)
-    })))
+    let prefer_local = body.prefer_local.unwrap_or(false);
+    match synthesize_with_fallback(
+        &state,
+        &body.text,
+        body.voice.as_deref(),
+        rate,
+        prefer_local,
+    )
+    .await
+    {
+        Ok((clip, provider)) => Ok(Json(json!({
+            "mime": clip.mime,
+            "audioBase64": base64::engine::general_purpose::STANDARD.encode(&clip.bytes),
+            "provider": provider,
+        }))),
+        Err(reason) => Ok(Json(json!({
+            "useSystemTts": true,
+            "text": body.text,
+            "reason": reason,
+        }))),
+    }
 }
 
 #[derive(Deserialize)]
@@ -2074,53 +2121,43 @@ async fn live_respond(State(state): State<Arc<AppState>>, Json(body): Json<LiveB
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct SpeakBody {
     text: String,
     #[serde(default)]
     voice: Option<String>,
+    #[serde(default)]
+    rate: Option<f32>,
+    #[serde(default)]
+    prefer_local: Option<bool>,
 }
 
-/// Speak through the Live Talk engine so barge-in and playback state are real.
-/// Without a cloud key the caller is told to use the installed system voices
-/// instead of receiving a fabricated audio clip.
+/// Speak through cloud TTS (when configured) or free local TTS (Piper / Windows SAPI).
+/// Only when no backend synthesizer can run does the caller receive `useSystemTts: true`.
 async fn live_speak(State(state): State<Arc<AppState>>, Json(body): Json<SpeakBody>) -> ApiResult {
-    let Some(key) = openai_voice_key(&state).await else {
-        return Ok(Json(json!({
+    let rate = body.rate.unwrap_or(state.settings.read().voice.speech_rate);
+    let prefer_local = body.prefer_local.unwrap_or(false);
+    match synthesize_with_fallback(
+        &state,
+        &body.text,
+        body.voice.as_deref(),
+        rate,
+        prefer_local,
+    )
+    .await
+    {
+        Ok((clip, provider)) => Ok(Json(json!({
+            "mime": clip.mime,
+            "audioBase64": base64::engine::general_purpose::STANDARD.encode(&clip.bytes),
+            "provider": provider,
+            "events": [],
+        }))),
+        Err(reason) => Ok(Json(json!({
             "useSystemTts": true,
             "text": body.text,
-            "reason": "no cloud speech key; the window speaks with the installed Windows voices",
-        })));
-    };
-    let tts = kaal_voice::providers::OpenAiTts::new(
-        state.http.clone(),
-        "https://api.openai.com/v1",
-        key.clone(),
-        "gpt-4o-mini-tts",
-    );
-    let stt = kaal_voice::providers::OpenAiWhisper::new(
-        state.http.clone(),
-        "https://api.openai.com/v1",
-        key,
-        "whisper-1",
-    );
-    let responder = crate::state::ChatResponder {
-        state: state.clone(),
-    };
-    let talk =
-        kaal_realtime::LiveTalk::new(Arc::new(stt), Arc::new(tts), Arc::new(responder), 16_000)
-            .with_voice(body.voice.clone(), state.settings.read().voice.speech_rate);
-    let mut events = talk.subscribe();
-    let clip = talk.speak(&body.text).await?;
-    let mut emitted = Vec::new();
-    while let Ok(event) = events.try_recv() {
-        emitted.push(serde_json::to_value(&event).unwrap_or(Value::Null));
+            "reason": reason,
+        }))),
     }
-    talk.playback_finished();
-    Ok(Json(json!({
-        "mime": clip.mime,
-        "audioBase64": base64::engine::general_purpose::STANDARD.encode(&clip.bytes),
-        "events": emitted,
-    })))
 }
 
 async fn sync_status(State(state): State<Arc<AppState>>) -> ApiResult {

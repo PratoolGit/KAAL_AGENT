@@ -1,12 +1,12 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api } from '../api';
 import type { ProviderKindRow } from '../types';
 import type { ViewProps } from '../App';
 import { Badge, Empty, Field, Modal, Panel, Toggle } from '../components/ui';
 import { Icon } from '../icons';
 import { THEME_CONCEPTS } from '../theme';
+import { useVoicePlayback, voicePlayer } from '../voice/player';
 import {
-  SystemSpeaker,
   detectCapabilities,
   listMicrophones,
   startRecording,
@@ -30,6 +30,7 @@ export function SettingsView({
   const [checking, setChecking] = useState(false);
   const [update, setUpdate] = useState<{ version: string; notes?: string } | null>(null);
   const [caps, setCaps] = useState<VoiceCapabilities | null>(null);
+  const [localTts, setLocalTts] = useState<{ available: boolean; engine: string | null; detail: string } | null>(null);
   const [mics, setMics] = useState<MediaDeviceInfo[]>([]);
   const [micTest, setMicTest] = useState<'idle' | 'recording' | 'ok'>('idle');
   const [micLevel, setMicLevel] = useState(0);
@@ -38,7 +39,7 @@ export function SettingsView({
   const [maxContext, setMaxContext] = useState(String(boot.settings.maxContextTokens));
   const [localSttBinary, setLocalSttBinary] = useState(boot.settings.voice.localSttBinary ?? '');
   const [localSttModel, setLocalSttModel] = useState(boot.settings.voice.localSttModel ?? '');
-  const speaker = useRef(new SystemSpeaker());
+  const playback = useVoicePlayback();
 
   useEffect(() => {
     setDailyBudget(String(boot.settings.dailyBudgetUsd));
@@ -58,6 +59,10 @@ export function SettingsView({
       .get<{ local: { available: boolean; detail: string }; modelsDir: string }>('/voice/local')
       .then((data) => setLocalModels({ ...data.local, modelsDir: data.modelsDir }))
       .catch(() => setLocalModels(null));
+    void api
+      .get<{ localTts?: { available: boolean; engine: string | null; detail: string } }>('/voice/status')
+      .then((data) => setLocalTts(data.localTts ?? null))
+      .catch(() => setLocalTts(null));
   }, []);
 
   const requestMic = async () => {
@@ -80,15 +85,19 @@ export function SettingsView({
   };
 
   const testVoice = async () => {
-    if (!caps?.synthesis) {
-      notify('No system voice is installed on this machine', 'error');
-      return;
-    }
-    await speaker.current.speak('KAAL voice check. Your settings sound like this.', {
+    const ok = await voicePlayer.speak('KAAL voice check. Your settings sound like this.', {
+      id: 'settings-test',
+      ttsProvider: boot.settings.voice.ttsProvider,
       voiceURI: boot.settings.voice.ttsVoice,
       rate: boot.settings.voice.speechRate,
       volume: boot.settings.voice.volume,
     });
+    if (!ok) {
+      notify(
+        voicePlayer.getSnapshot().error ?? 'No speech voice is available on this machine.',
+        'error',
+      );
+    }
   };
 
   useEffect(() => {
@@ -378,17 +387,27 @@ export function SettingsView({
 
         <Panel
           title="Voice"
-          subtitle="Free system voices first, cloud providers optional"
+          subtitle="Free system & local voices first, cloud providers optional"
           actions={
-            <button className="btn small" onClick={() => void testVoice()}>
-              <Icon name="play" size={12} /> Test voice
-            </button>
+            <div className="row" style={{ gap: 6 }}>
+              {playback.state === 'speaking' || playback.state === 'loading' ? (
+                <button className="btn small danger" onClick={() => voicePlayer.stop()}>
+                  <Icon name="stop" size={12} /> Stop
+                </button>
+              ) : null}
+              <button className="btn small" onClick={() => void testVoice()}>
+                <Icon name="play" size={12} /> Test voice
+              </button>
+            </div>
           }
         >
           <div className="stack">
-            <div className="row" style={{ gap: 8 }}>
+            <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
               <Badge tone={caps?.synthesis ? 'green' : 'amber'}>
-                {caps?.synthesis ? `${caps.voices.length} system voices` : 'no system voices'}
+                {caps?.synthesis ? `${caps.voices.length} browser voices` : 'no browser voices'}
+              </Badge>
+              <Badge tone={localTts?.available ? 'green' : 'default'}>
+                {localTts?.available ? `local TTS: ${localTts.engine}` : 'no local backend TTS'}
               </Badge>
               <Badge tone={caps?.recognition ? 'green' : 'default'}>
                 {caps?.recognition ? 'webview recognizer' : 'no webview recognizer'}
@@ -424,7 +443,8 @@ export function SettingsView({
                   })
                 }
               >
-                <option value="browser">Windows voices (free, offline)</option>
+                <option value="browser">System voices (free, offline)</option>
+                <option value="piper">Local backend TTS — Piper / Windows SAPI (free, offline)</option>
                 <option value="openai-tts">OpenAI TTS (needs a key)</option>
               </select>
             </Field>
