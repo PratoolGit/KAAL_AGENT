@@ -162,7 +162,7 @@ async fn run_piper(binary: &Path, model: &Path, text: &str, rate: f32) -> Result
     }
     let output = tokio::time::timeout(Duration::from_secs(60), child.wait_with_output())
         .await
-        .map_err(|_| KaalError::Timeout("piper TTS timed out".into()))?
+        .map_err(|_| KaalError::Timeout(60_000))?
         .map_err(|e| KaalError::Internal(format!("piper TTS failed: {e}")))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
