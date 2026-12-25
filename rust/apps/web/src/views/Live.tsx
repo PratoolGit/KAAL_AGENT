@@ -483,7 +483,7 @@ export function LiveView({ boot, notify, refresh }: ViewProps) {
           </div>
         )}
         {error && (
-          <div className="banner" style={{ borderColor: 'rgba(248,113,113,.4)', color: '#fca5a5' }}>
+          <div className="banner error">
             <Icon name="x" size={16} />
             <span>{error}</span>
           </div>

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api';
 import type { MemoryRow } from '../types';
 import type { ViewProps } from '../App';
-import { Badge, Empty, Modal, Panel, formatTime } from '../components/ui';
+import { Badge, Empty, Modal, Panel, SearchInput, formatTime } from '../components/ui';
 import { Icon } from '../icons';
 
 const KINDS = ['working', 'episodic', 'semantic', 'preference', 'procedural'];
@@ -85,21 +85,17 @@ export function MemoryView({ notify }: ViewProps) {
 
   return (
     <div className="stack">
-      <div className="grid cols-5">
+      <div className="stat-strip" role="group" aria-label="Filter memories by kind">
         {KINDS.map((name) => (
           <button
             key={name}
-            className={`stat ${kind === name ? 'primary' : ''}`}
-            style={{
-              textAlign: 'left',
-              cursor: 'pointer',
-              borderColor: kind === name ? 'rgba(139,92,246,.5)' : undefined,
-            }}
+            type="button"
+            className={`stat-strip-item ${kind === name ? 'active' : ''}`}
+            aria-pressed={kind === name}
             onClick={() => setKind(kind === name ? 'all' : name)}
           >
-            <div className="stat-value">{counts.find((row) => row.kind === name)?.count ?? 0}</div>
-            <div className="stat-label">{name}</div>
-            <div className="stat-hint">{kind === name ? 'filtering' : 'click to filter'}</div>
+            <span className="stat-strip-label">{name}</span>
+            <span className="stat-strip-value">{counts.find((row) => row.kind === name)?.count ?? 0}</span>
           </button>
         ))}
       </div>
@@ -110,7 +106,7 @@ export function MemoryView({ notify }: ViewProps) {
         actions={
           <div className="row">
             <button className="btn small" onClick={() => void exportAll()}>
-              <Icon name="upload" size={14} /> Export
+              <Icon name="download" size={14} /> Export
             </button>
             <button className="btn primary small" onClick={() => setAdding(true)}>
               <Icon name="plus" size={14} /> Add
@@ -118,19 +114,14 @@ export function MemoryView({ notify }: ViewProps) {
           </div>
         }
       >
-        <div className="row" style={{ marginBottom: 14 }}>
-          <div style={{ flex: 1, position: 'relative' }}>
-            <span style={{ position: 'absolute', left: 11, top: 10, color: 'var(--dim)' }}>
-              <Icon name="search" size={15} />
-            </span>
-            <input
-              className="input"
-              placeholder="Search memories…"
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              style={{ paddingLeft: 34 }}
-            />
-          </div>
+        <div className="row" style={{ marginBottom: 14, gap: 10 }}>
+          <SearchInput
+            value={query}
+            onChange={setQuery}
+            placeholder="Search memories…"
+            ariaLabel="Search memories"
+            className="full"
+          />
           <select className="select" style={{ width: 160 }} value={kind} onChange={(event) => setKind(event.target.value)}>
             <option value="all">All kinds</option>
             {KINDS.map((name) => (
@@ -161,13 +152,15 @@ export function MemoryView({ notify }: ViewProps) {
                 <button
                   className="icon-btn"
                   aria-label="Edit memory"
+                  title="Edit memory"
                   onClick={() => setEditing(memory)}
                 >
-                  <Icon name="settings" size={13} />
+                  <Icon name="edit" size={13} />
                 </button>
                 <button
                   className="icon-btn"
                   aria-label="Delete memory"
+                  title="Delete memory"
                   onClick={() => void remove(memory.id)}
                 >
                   <Icon name="trash" size={13} />
@@ -222,6 +215,7 @@ export function MemoryView({ notify }: ViewProps) {
               <label className="field">
                 <span>Importance ({(editing ? editing.importance : draft.importance).toFixed(2)})</span>
                 <input
+                  className="slider"
                   type="range"
                   min={0}
                   max={1}

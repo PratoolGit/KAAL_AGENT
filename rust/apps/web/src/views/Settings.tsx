@@ -38,6 +38,7 @@ export function SettingsView({
   const [dailyBudget, setDailyBudget] = useState(String(boot.settings.dailyBudgetUsd));
   const [maxContext, setMaxContext] = useState(String(boot.settings.maxContextTokens));
   const [localSttBinary, setLocalSttBinary] = useState(boot.settings.voice.localSttBinary ?? '');
+  const [section, setSection] = useState<'appearance' | 'providers' | 'routing' | 'voice' | 'about'>('appearance');
   const [localSttModel, setLocalSttModel] = useState(boot.settings.voice.localSttModel ?? '');
   const playback = useVoicePlayback();
 
@@ -194,30 +195,56 @@ export function SettingsView({
 
   const selectedKind = kinds.find((kind) => kind.id === form.kind);
 
+  const navItems: { id: typeof section; label: string; icon: string }[] = [
+    { id: 'appearance', label: 'Appearance', icon: 'sun' },
+    { id: 'providers', label: 'AI providers', icon: 'sparkles' },
+    { id: 'routing', label: 'Routing & Sync', icon: 'sliders' },
+    { id: 'voice', label: 'Voice', icon: 'live' },
+    { id: 'about', label: 'Updates & About', icon: 'info' },
+  ];
+
   return (
-    <div className="stack">
+    <div className="settings-shell">
+      <nav className="settings-nav" aria-label="Settings sections">
+        {navItems.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            className={`settings-nav-item ${section === item.id ? 'active' : ''}`}
+            aria-current={section === item.id ? 'true' : undefined}
+            onClick={() => setSection(item.id)}
+          >
+            <Icon name={item.icon} size={14} />
+            <span>{item.label}</span>
+          </button>
+        ))}
+      </nav>
+      <div className="stack">
+      {section === 'appearance' && (
       <Panel
         title="Appearance"
         subtitle="Choose your visual direction and color mode — instant across every view"
         actions={
-          <div className="row" style={{ gap: 6 }}>
+          <div className="segmented">
             <button
-              className={`btn small ${themeMode === 'dark' ? 'primary' : ''}`}
+              type="button"
+              className={`segment ${themeMode === 'dark' ? 'active' : ''}`}
               onClick={() => {
                 setThemeMode('dark');
                 void saveSettings({ theme: 'dark' });
               }}
             >
-              <Icon name="moon" size={13} /> Dark
+              Dark
             </button>
             <button
-              className={`btn small ${themeMode === 'light' ? 'primary' : ''}`}
+              type="button"
+              className={`segment ${themeMode === 'light' ? 'active' : ''}`}
               onClick={() => {
                 setThemeMode('light');
                 void saveSettings({ theme: 'light' });
               }}
             >
-              <Icon name="sun" size={13} /> Light
+              Light
             </button>
           </div>
         }
@@ -240,7 +267,9 @@ export function SettingsView({
           ))}
         </div>
       </Panel>
+      )}
 
+      {section === 'providers' && (
       <Panel
         title="AI providers"
         subtitle="Keys are written to the OS credential vault, never to SQLite"
@@ -259,38 +288,37 @@ export function SettingsView({
         ) : (
           <div className="list">
             {boot.providers.map((provider) => (
-              <div className="stack" key={provider.id} style={{ gap: 6 }}>
-                <div className="list-row">
-                  <div className="grow">
-                    <div className="list-title">{provider.name}</div>
-                    <div className="list-meta mono">{provider.baseUrl}</div>
-                  </div>
-                  <Badge tone="cyan">{provider.kind}</Badge>
-                  <Badge tone={provider.models.length ? 'green' : 'amber'}>
-                    {provider.models.length} models
-                  </Badge>
-                  <button className="btn small" onClick={() => void testProvider(provider.id)}>
-                    Test
-                  </button>
-                  <button className="btn small" onClick={() => void discover(provider.id)}>
-                    Discover
-                  </button>
-                  <button
-                    className="icon-btn"
-                    aria-label="Remove provider"
-                    onClick={() => void removeProvider(provider.id)}
-                  >
-                    <Icon name="trash" size={13} />
-                  </button>
+              <div className="list-row" key={provider.id}>
+                <div className="grow">
+                  <div className="list-title">{provider.name}</div>
+                  <div className="list-meta mono">{provider.baseUrl}</div>
                 </div>
+                <Badge tone="cyan">{provider.kind}</Badge>
+                <Badge tone={provider.models.length ? 'green' : 'amber'}>
+                  {provider.models.length} models
+                </Badge>
+                <button className="btn small" onClick={() => void testProvider(provider.id)}>
+                  Test
+                </button>
+                <button className="btn small" onClick={() => void discover(provider.id)}>
+                  Discover
+                </button>
+                <button
+                  className="icon-btn"
+                  aria-label="Remove provider"
+                  onClick={() => void removeProvider(provider.id)}
+                >
+                  <Icon name="trash" size={13} />
+                </button>
               </div>
             ))}
           </div>
         )}
       </Panel>
+      )}
 
-      <div className="grid cols-2">
-        <Panel title="Model routing" subtitle="How KAAL picks a model per request">
+      {section === 'routing' && (
+        <Panel title="Model routing & sync" subtitle="How KAAL picks a model per request and keeps running">
           <div className="stack">
             <Field label="Routing mode">
               <select
@@ -384,7 +412,9 @@ export function SettingsView({
             </div>
           </div>
         </Panel>
+      )}
 
+      {section === 'voice' && (
         <Panel
           title="Voice"
           subtitle="Free system & local voices first, cloud providers optional"
@@ -623,9 +653,10 @@ export function SettingsView({
             </span>
           </div>
         </Panel>
-      </div>
+      )}
 
-      <div className="grid cols-2">
+      {section === 'about' && (
+      <div className="stack">
         <Panel title="Updates" subtitle="Signed manifests, verified with Ed25519">
           <div className="stack">
             <div className="row">
@@ -674,6 +705,8 @@ export function SettingsView({
             </button>
           </div>
         </Panel>
+      </div>
+      )}
       </div>
 
       {adding && (

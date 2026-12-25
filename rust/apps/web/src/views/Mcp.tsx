@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api';
 import type { McpRow } from '../types';
 import type { ViewProps } from '../App';
-import { Badge, Empty, Field, Modal, Panel } from '../components/ui';
+import { Badge, Empty, Field, Modal, Panel, Toggle } from '../components/ui';
 import { Icon } from '../icons';
 
 export function McpView({ notify, refresh }: ViewProps) {
@@ -148,7 +148,9 @@ export function McpView({ notify, refresh }: ViewProps) {
 
       <Panel title="MCP tools" subtitle={`${tools.length} tools exposed through MCP`} tight>
         {tools.length === 0 ? (
-          <div className="hint">Tools appear here once a server starts.</div>
+          <Empty title="No tools discovered yet" icon="terminal">
+            Tools appear here automatically once an MCP server connects.
+          </Empty>
         ) : (
           <table className="table">
             <thead>
@@ -233,14 +235,11 @@ export function McpView({ notify, refresh }: ViewProps) {
                 />
               </Field>
             )}
-            <label className="row">
-              <input
-                type="checkbox"
-                checked={form.trusted}
-                onChange={(event) => setForm({ ...form, trusted: event.target.checked })}
-              />
-              <span className="small muted">Trust this server</span>
-            </label>
+            <Toggle
+              checked={form.trusted}
+              onChange={(checked) => setForm({ ...form, trusted: checked })}
+              label="Trust this server"
+            />
             <div className="row end">
               <button className="btn" onClick={() => setAdding(false)}>
                 Cancel

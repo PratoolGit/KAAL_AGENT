@@ -22,6 +22,7 @@ export function CommandPalette({
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -44,6 +45,12 @@ export function CommandPalette({
   useEffect(() => {
     if (selected >= filtered.length) setSelected(0);
   }, [filtered.length, selected]);
+
+  useEffect(() => {
+    if (!open) return;
+    const node = listRef.current?.querySelectorAll<HTMLElement>('[role="option"]')[selected];
+    node?.scrollIntoView({ block: 'nearest' });
+  }, [open, selected]);
 
   useEffect(() => {
     if (!open) return;
@@ -95,7 +102,7 @@ export function CommandPalette({
           />
           <kbd className="kbd">Esc</kbd>
         </div>
-        <div className="cmdk-list" role="listbox">
+        <div className="cmdk-list" role="listbox" ref={listRef}>
           {filtered.length === 0 ? (
             <div className="empty" style={{ padding: '28px 16px' }}>
               <span className="muted small">No matching commands for “{query}”.</span>

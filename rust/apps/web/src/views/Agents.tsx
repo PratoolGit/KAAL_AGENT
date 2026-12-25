@@ -179,16 +179,21 @@ export function AgentsView({ boot, refresh, notify }: ViewProps) {
       </Panel>
 
       <Panel title="Autonomy" subtitle="How much KAAL may do without asking">
-        <div className="row" style={{ gap: 14 }}>
-          {[0, 1, 2, 3].map((level) => (
-            <button
-              key={level}
-              className={`btn ${autonomy === level ? 'primary' : ''}`}
-              onClick={() => void setAutonomyLevel(level)}
-            >
-              {['Observe', 'Ask', 'Assist', 'Trusted'][level]}
-            </button>
-          ))}
+        <div className="row" style={{ gap: 14, flexWrap: 'wrap' }}>
+          <div className="segmented" role="tablist" aria-label="Autonomy level">
+            {[0, 1, 2, 3].map((level) => (
+              <button
+                key={level}
+                type="button"
+                role="tab"
+                aria-selected={autonomy === level}
+                className={`segment ${autonomy === level ? 'active' : ''}`}
+                onClick={() => void setAutonomyLevel(level)}
+              >
+                {['Observe', 'Ask', 'Assist', 'Trusted'][level]}
+              </button>
+            ))}
+          </div>
           <span className="hint">
             Observe never acts · Ask approves each tool · Assist allows read-only work · Trusted runs
             approved categories unattended.
@@ -208,33 +213,37 @@ export function AgentsView({ boot, refresh, notify }: ViewProps) {
           <tbody>
             {CATEGORIES.map((category) => {
               const rule = rules.find((row) => row.category === category && row.pattern === '*');
+              const currentDecision = rule?.decision ?? 'ask';
               return (
                 <tr key={category}>
                   <td className="mono">{category}</td>
                   <td>
                     <Badge
                       tone={
-                        rule?.decision === 'allow'
+                        currentDecision === 'allow'
                           ? 'green'
-                          : rule?.decision === 'deny'
+                          : currentDecision === 'deny'
                             ? 'red'
                             : 'amber'
                       }
                     >
-                      {rule?.decision ?? 'ask'}
+                      {currentDecision}
                     </Badge>
                   </td>
                   <td>
-                    <div className="row" style={{ justifyContent: 'flex-end', gap: 6 }}>
-                      {['allow', 'ask', 'deny'].map((decision) => (
-                        <button
-                          key={decision}
-                          className="btn small"
-                          onClick={() => void decide(category, decision)}
-                        >
-                          {decision}
-                        </button>
-                      ))}
+                    <div className="row" style={{ justifyContent: 'flex-end' }}>
+                      <div className="segmented">
+                        {['allow', 'ask', 'deny'].map((decision) => (
+                          <button
+                            key={decision}
+                            type="button"
+                            className={`segment ${currentDecision === decision ? 'active' : ''}`}
+                            onClick={() => void decide(category, decision)}
+                          >
+                            {decision}
+                          </button>
+                        ))}
+                      </div>
                     </div>
                   </td>
                 </tr>

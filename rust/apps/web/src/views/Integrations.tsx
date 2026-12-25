@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../api';
 import type { IntegrationCatalogRow, IntegrationRow, OAuthProviderRow } from '../types';
 import type { ViewProps } from '../App';
-import { Badge, Empty, Field, Modal, Panel, formatTime } from '../components/ui';
+import { Badge, Empty, Field, Modal, Panel, SearchInput, formatTime } from '../components/ui';
 import { Icon } from '../icons';
 import { GoogleAccountView } from './GoogleAccount';
 
@@ -345,13 +345,11 @@ export function IntegrationsView({ notify, refresh }: ViewProps) {
         title="Catalog"
         subtitle="Each connection is verified against the provider's own endpoint"
         actions={
-          <input
-            className="input"
-            style={{ width: 220, height: 30, fontSize: 12 }}
-            placeholder="Search integrations…"
+          <SearchInput
             value={search}
-            onChange={(event) => setSearch(event.target.value)}
-            aria-label="Search integrations"
+            onChange={setSearch}
+            placeholder="Search integrations…"
+            ariaLabel="Search integrations"
           />
         }
         tight

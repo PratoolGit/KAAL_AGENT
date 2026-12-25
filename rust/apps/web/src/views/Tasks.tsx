@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from '../api';
 import type { TaskRow, TaskStep } from '../types';
 import type { ViewProps } from '../App';
-import { Badge, Empty, Panel, SkeletonRows, formatTime, riskTone } from '../components/ui';
+import { Badge, Empty, Panel, SearchInput, SkeletonRows, formatTime, humanizeStatus, riskTone } from '../components/ui';
 import { Icon } from '../icons';
 
 type Tone = 'green' | 'red' | 'cyan' | 'amber';
@@ -104,23 +104,24 @@ export function TasksView({ notify, approvals, decideApproval, startChatWithProm
 
   return (
     <div className="stack">
-      <div className="row" style={{ flexWrap: 'wrap', gap: 8 }}>
-        <input
-          className="input"
-          style={{ maxWidth: 320 }}
-          placeholder="Search tasks…"
+      <div className="row between" style={{ flexWrap: 'wrap', gap: 10 }}>
+        <SearchInput
           value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          aria-label="Search tasks"
+          onChange={setQuery}
+          placeholder="Search tasks…"
+          ariaLabel="Search tasks"
         />
-        <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+        <div className="segmented" role="tablist" aria-label="Filter tasks by status">
           {FILTERS.map((filter) => (
             <button
               key={filter}
-              className={`btn small ${statusFilter === filter ? 'primary' : ''}`}
+              type="button"
+              role="tab"
+              aria-selected={statusFilter === filter}
+              className={`segment ${statusFilter === filter ? 'active' : ''}`}
               onClick={() => setStatusFilter(filter)}
             >
-              {filter.replace('_', ' ')}
+              {humanizeStatus(filter)}
             </button>
           ))}
         </div>
@@ -140,13 +141,9 @@ export function TasksView({ notify, approvals, decideApproval, startChatWithProm
               {visible.map((task) => (
                 <button
                   key={task.id}
-                  className="list-row"
-                  style={{
-                    textAlign: 'left',
-                    cursor: 'pointer',
-                    borderColor: selected?.id === task.id ? 'var(--violet)' : undefined,
-                    background: selected?.id === task.id ? 'var(--violet-soft)' : undefined,
-                  }}
+                  type="button"
+                  className={`list-row ${selected?.id === task.id ? 'selected' : ''}`}
+                  style={{ textAlign: 'left', cursor: 'pointer' }}
                   onClick={() => setSelected(task)}
                 >
                   <div className="grow">
@@ -155,7 +152,7 @@ export function TasksView({ notify, approvals, decideApproval, startChatWithProm
                       {task.mode} · {formatTime(task.createdAt)}
                     </div>
                   </div>
-                  <Badge tone={tone(task.status)}>{task.status}</Badge>
+                  <Badge tone={tone(task.status)}>{humanizeStatus(task.status)}</Badge>
                 </button>
               ))}
             </div>

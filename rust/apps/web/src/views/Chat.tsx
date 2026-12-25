@@ -350,8 +350,8 @@ export function ChatView({
   return (
     <div className="chat-layout">
       <aside className="chat-rail">
-        <button className="btn primary" onClick={() => void newChat()}>
-          <Icon name="plus" size={15} /> New chat
+        <button className="btn" onClick={() => void newChat()}>
+          <Icon name="plus" size={14} /> New chat
         </button>
         <input
           className="input"
@@ -361,19 +361,11 @@ export function ChatView({
           onChange={(event) => setConvSearch(event.target.value)}
           aria-label="Filter conversations"
         />
-        <div className="list" style={{ marginTop: 6 }}>
+        <div className="list" style={{ marginTop: 8 }}>
           {visibleConversations.map((conversation) => (
             <div
               key={conversation.id}
-              className="list-row"
-              style={{
-                cursor: 'pointer',
-                padding: '10px 11px',
-                borderColor:
-                  conversation.id === activeId ? 'var(--violet)' : undefined,
-                background:
-                  conversation.id === activeId ? 'var(--violet-soft)' : undefined,
-              }}
+              className={`list-row ${conversation.id === activeId ? 'selected' : ''}`}
               onClick={() => setActiveId(conversation.id)}
             >
               <div className="grow">

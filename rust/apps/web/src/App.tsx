@@ -494,7 +494,7 @@ export default function App() {
             )}
             <div className="row" style={{ gap: 8 }}>
               <span className="page-title">{current.title}</span>
-              <span className="dim small" style={{ display: 'none' }}>{activeModel}</span>
+              <span className="page-sub">{current.sub}</span>
             </div>
           </div>
           <div className="topbar-actions">
@@ -504,7 +504,7 @@ export default function App() {
               aria-label="Open command palette"
             >
               <Icon name="search" size={13} />
-              <span className="cmdk-label-text">Search or command…</span>
+              <span className="cmdk-label-text">Search or jump…</span>
               <kbd className="kbd">Ctrl K</kbd>
             </button>
             <button
@@ -532,16 +532,16 @@ export default function App() {
             >
               <Icon name="refresh" size={14} />
             </button>
-            <button
-              className="btn small"
-              onClick={() => setWizard(true)}
-            >
-              Setup
-            </button>
-            <span className="badge" title={`Model: ${activeModel}`}>
-              <span className={`dot ${providerCount ? '' : 'warn'}`} />
-              {providerCount ? 'Online' : 'Setup'}
-            </span>
+            {providerCount === 0 ? (
+              <button className="btn small primary" onClick={() => setWizard(true)}>
+                Setup
+              </button>
+            ) : (
+              <span className="status-indicator" title={`Model: ${activeModel}`}>
+                <span className="dot" />
+                Online
+              </span>
+            )}
           </div>
         </header>
 

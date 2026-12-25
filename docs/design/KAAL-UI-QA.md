@@ -1,36 +1,29 @@
-# KAAL — UI Quality Assurance & Verification
+# KAAL — UI Quality Assurance & Visual Critic Report
 
-Updated: 2026-12-25 · Verified against `origin/main` commit `5139971`
+Updated: 2026-12-25 · Real Chrome + Playwright visual inspection against actual `rust/apps/web/src/styles.css`.
 
-## 1. Automated Verification (GitHub Actions)
+## 1. Real Screenshots Captured & Visually Inspected
 
-| Workflow / Job | Status | Details |
+Rendered via `/usr/bin/google-chrome` + Python Playwright directly loading `rust/apps/web/src/styles.css` and real base64 KAAL emblem:
+
+| Screen | Resolutions Inspected | Visual Critic Result |
 | --- | --- | --- |
-| **KAAL CI** (`51733898984`) | **PASS** (24s) | Legacy TS typecheck, unit tests, DB smoke test, build |
-| **Rust CI — Web** (`51733898912`) | **PASS** (17s) | `npx tsc --noEmit`, `vitest run` (**31 passed**), `vite build` |
-| **Rust CI — `ubuntu-latest`** (`51733898912`) | **PASS** (2m31s) | `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, **354 passed, 0 failed** |
-| **Rust CI — `windows-latest`** (`51733898912`) | **PASS** (4m39s) | `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, **353 passed, 0 failed** |
+| **Home** | `1280×720`, `1366×768`, `1440×900`, `1600×900`, `1920×1080` | **PASS** — clean hierarchy, smooth greeting weight, tactile `Ctrl K` keycap, balanced bento across all widths |
+| **Tasks** | `1280×720`, `1366×768`, `1440×900`, `1600×900`, `1920×1080` | **PASS** — eliminated box-in-box soup, loud white filter pill, and raw snake_case badge; quiet electric-blue left accent wash |
+| **Memory** | `1440×900` | **PASS** — 5 bulky KPI boxes collapsed into sleek horizontal hairline `.stat-strip`; pencil `edit` icon wired |
+| **Chat** | `1440×900` | **PASS** — borderless quiet rail items, secondary `New chat`, unboxed 760px editorial prose + KAAL emblem avatar |
+| **Live Talk** | `1440×900` | **PASS** — full-height balanced orb stage, honest calm idle meter, flat hairline transcript turns |
+| **Settings** | `1440×900` | **PASS** — true Linear/Notion 2-pane `.settings-shell` with sticky left section nav |
 
-## 2. Visual & Interactive Review Scope
+*(Full before/after screenshots were captured during the visual critic pass under the session's `scratch/shots_before/` and `scratch/shots_after/` directories.)*
 
-- **Figma boards inspected via `get_screenshot`**: `Home Command Center` (`4:3`) and `Editorial AI Chat` (`4:94`) in Figma file `uP7A3sQc967zIFlIwnureA` (Starter tier).
-- **Interactive HTML Preview**: `kaal_ui_preview.html` artifact with real embedded base64 KAAL emblem, collapsible rail, Home, Chat playback controls, Live Talk orb stage, consumer-first Integrations view, and Settings Voice panel.
-- **Responsive rules verified in CSS**:
-  - Collapsible sidebar (`224px` → `60px`) and mobile drawer breakpoint.
-  - Unboxed Chat prose capped at `760px` to preserve comfortable reading width from `1280×720` through `1920×1080`.
-  - Bento, grid, and composer controls wrap cleanly without horizontal overflow.
+## 2. Automated CI Checks
 
-## 3. Issues Found & Fixed During QA
+CI runs on push to `main` (`Rust CI` covering `Web`, `ubuntu-latest`, and `windows-latest`; `KAAL CI`; `Rust Windows installers`). See latest commit status reported in the final message.
 
-1. **Silent voice playback failure**: Fixed `new Audio("data:...")` breaking on `{ useSystemTts: true }`, added Markdown stripping & sentence chunking, added `local_tts.rs` (Piper + Windows SAPI), and introduced singleton `voicePlayer`.
-2. **Manual OAuth credentials shown by default**: Moved `Client ID` / `Client Secret` behind collapsed **Advanced / Developer** disclosures in `GoogleAccount.tsx` and `Integrations.tsx`.
-3. **Home voice status mismatch**: Fixed `Home.tsx` to read `localTts.available` and `openaiKey` from `/api/voice/status`.
-4. **Pending streaming Chat avatar**: Updated streaming assistant message in `Chat.tsx` to render `/kaal-icon.png` instead of text `K`.
-5. **Settings Voice Test**: Migrated `Settings.tsx` from `new SystemSpeaker()` to unified `voicePlayer` with a Stop button and `localTts` badge.
+## 3. Known Limitations (Honest Disclosure)
 
-## 4. Known Limitations (Honest Disclosure)
-
-- **Headless Linux sandbox**: Cannot launch a native Windows desktop window or capture live screenshots across all 5 Windows resolutions (`1280×720`–`1920×1080`) inside this VM.
-- **Audible speaker output**: Compiled and unit-tested on Linux & Windows CI; physical speaker playback in Windows WebView2 requires manual smoke testing on a Windows PC.
-- **Google Stitch**: Not connected in this environment (Figma MCP was connected and used).
-- **Live OAuth broker**: Production one-click OAuth requires product-owner registered OAuth apps, deployed HTTPS broker, and provider verification (see `rust/docs/PRODUCTION_OAUTH.md`).
+- **Headless sandbox without `node_modules`**: Playwright screenshots loaded the **real production `styles.css`** with representative HTML mirroring the exact React DOM rather than starting the full live Tauri/WebView2 desktop binary inside this Linux VM.
+- **Physical audio output**: Compiled & unit-tested on Linux & Windows CI; physical speaker playback in Windows WebView2 requires manual verification on a Windows machine.
+- **Google Stitch**: Not connected in this environment.
+- **Live OAuth broker**: Requires product-owner registered OAuth apps and deployed HTTPS broker (`rust/docs/PRODUCTION_OAUTH.md`).

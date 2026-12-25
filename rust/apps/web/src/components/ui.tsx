@@ -114,6 +114,50 @@ export function Spinner() {
   return <span className="spinner" aria-label="Loading" />;
 }
 
+export function SearchInput({
+  value,
+  onChange,
+  placeholder = 'Search…',
+  ariaLabel,
+  className = '',
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  placeholder?: string;
+  ariaLabel?: string;
+  className?: string;
+}) {
+  return (
+    <div className={`search-wrap ${className}`}>
+      <span className="search-wrap-icon" aria-hidden="true">
+        <Icon name="search" size={14} />
+      </span>
+      <input
+        className="input search-wrap-input"
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        placeholder={placeholder}
+        aria-label={ariaLabel ?? placeholder}
+      />
+      {value && (
+        <button
+          type="button"
+          className="search-wrap-clear"
+          aria-label="Clear search"
+          onClick={() => onChange('')}
+        >
+          <Icon name="x" size={12} />
+        </button>
+      )}
+    </div>
+  );
+}
+
+export function humanizeStatus(raw: string): string {
+  const clean = raw.replace(/[_-]+/g, ' ').trim();
+  return clean ? clean.charAt(0).toUpperCase() + clean.slice(1) : raw;
+}
+
 export function Modal({
   title,
   subtitle,

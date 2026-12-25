@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { api } from '../api';
 import type { ActivityRow, AuditRow } from '../types';
 import type { ViewProps } from '../App';
-import { Badge, Empty, Panel, SkeletonRows, formatTime } from '../components/ui';
+import { Badge, Empty, Panel, SearchInput, SkeletonRows, formatTime } from '../components/ui';
 import { Icon } from '../icons';
 
 export function ActivityView({ notify }: ViewProps) {
@@ -60,27 +60,31 @@ export function ActivityView({ notify }: ViewProps) {
 
   return (
     <div className="stack">
-      <div className="row" style={{ flexWrap: 'wrap', gap: 8 }}>
-        <input
-          className="input"
-          style={{ maxWidth: 300 }}
-          placeholder="Search executions & audit…"
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          aria-label="Search activity"
-        />
-        <div className="row" style={{ gap: 6 }}>
-          {(['all', 'executions', 'audit'] as const).map((key) => (
-            <button
-              key={key}
-              className={`btn small ${tab === key ? 'primary' : ''}`}
-              onClick={() => setTab(key)}
-            >
-              {key === 'all' ? 'All' : key === 'executions' ? 'Executions' : 'Security audit'}
-            </button>
-          ))}
+      <div className="row between" style={{ flexWrap: 'wrap', gap: 10 }}>
+        <div className="row" style={{ gap: 10, flexWrap: 'wrap', flex: 1 }}>
+          <SearchInput
+            value={query}
+            onChange={setQuery}
+            placeholder="Search executions & audit…"
+            ariaLabel="Search activity"
+          />
+          <div className="segmented" role="tablist" aria-label="Activity view">
+            {(['all', 'executions', 'audit'] as const).map((key) => (
+              <button
+                key={key}
+                type="button"
+                role="tab"
+                aria-selected={tab === key}
+                className={`segment ${tab === key ? 'active' : ''}`}
+                onClick={() => setTab(key)}
+              >
+                {key === 'all' ? 'All' : key === 'executions' ? 'Executions' : 'Security audit'}
+              </button>
+            ))}
+          </div>
         </div>
         <button
+          type="button"
           className={`btn small ${failuresOnly ? 'danger' : ''}`}
           onClick={() => setFailuresOnly((cur) => !cur)}
         >
