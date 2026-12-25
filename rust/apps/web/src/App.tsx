@@ -405,7 +405,6 @@ export default function App() {
           <img src="/kaal-icon.png" alt="KAAL" className="brand-logo" />
           <div className="brand-text">
             <div className="brand-title">KAAL</div>
-            <div className="brand-sub">Personal OS</div>
           </div>
           {!sidebarCollapsed && (
             <button
