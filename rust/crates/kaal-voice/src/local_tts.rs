@@ -245,7 +245,7 @@ async fn run_windows_sapi(text: &str, voice: Option<&str>, rate: f32) -> Result<
     }
     let output = tokio::time::timeout(Duration::from_secs(45), child.wait_with_output())
         .await
-        .map_err(|_| KaalError::Timeout("Windows speech synthesis timed out".into()))?
+        .map_err(|_| KaalError::Timeout(45_000))?
         .map_err(|e| KaalError::Internal(format!("Windows speech synthesis failed: {e}")))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
