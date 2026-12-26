@@ -3,7 +3,7 @@
 1. Bump the version in `Cargo.toml` (`[workspace.package]`), `apps/web/package.json` and
    `apps/desktop/src-tauri/tauri.conf.json`.
 2. Update `CHANGELOG.md`, commit, tag `vX.Y.Z`, push the tag.
-3. `.github/workflows/windows-build.yml` builds the frontend, runs the Rust tests, builds
+3. `.github/workflows/rust-windows-build.yml` builds the frontend, runs the Rust tests, builds
    NSIS + MSI bundles, zips the portable build and attaches everything to the release.
 
 ## Signing

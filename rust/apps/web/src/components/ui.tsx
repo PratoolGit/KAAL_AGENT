@@ -1,4 +1,4 @@
-import { Component, useEffect, type ErrorInfo, type ReactNode } from 'react';
+import { Component, useEffect, useRef, type ErrorInfo, type ReactNode } from 'react';
 import { Icon } from '../icons';
 
 export function Badge({
@@ -158,6 +158,53 @@ export function humanizeStatus(raw: string): string {
   return clean ? clean.charAt(0).toUpperCase() + clean.slice(1) : raw;
 }
 
+const FOCUSABLE_SELECTOR =
+  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+export function useFocusTrap(active: boolean, containerRef: React.RefObject<HTMLElement | null>) {
+  useEffect(() => {
+    if (!active) return;
+    const prev = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const container = containerRef.current;
+    const focusTimer = window.setTimeout(() => {
+      if (!container) return;
+      const target =
+        container.querySelector<HTMLElement>('[data-autofocus]') ??
+        container.querySelector<HTMLElement>(FOCUSABLE_SELECTOR) ??
+        container;
+      target.focus({ preventScroll: true });
+    }, 0);
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Tab' || !container) return;
+      const items = Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+        (el) => el.offsetParent !== null || el.getClientRects().length > 0,
+      );
+      if (items.length === 0) {
+        event.preventDefault();
+        container.focus();
+        return;
+      }
+      const first = items[0]!;
+      const last = items[items.length - 1]!;
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.clearTimeout(focusTimer);
+      window.removeEventListener('keydown', onKeyDown);
+      prev?.focus?.({ preventScroll: true });
+    };
+  }, [active, containerRef]);
+}
+
 export function Modal({
   title,
   subtitle,
@@ -171,6 +218,9 @@ export function Modal({
   children: ReactNode;
   wide?: boolean;
 }) {
+  const modalRef = useRef<HTMLDivElement | null>(null);
+  useFocusTrap(true, modalRef);
+
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
@@ -185,6 +235,8 @@ export function Modal({
   return (
     <div className="overlay" onClick={onClose} role="presentation">
       <div
+        ref={modalRef}
+        tabIndex={-1}
         className={`modal ${wide ? 'wide' : ''}`}
         onClick={(event) => event.stopPropagation()}
         role="dialog"
@@ -197,7 +249,7 @@ export function Modal({
             {subtitle && <div className="modal-sub">{subtitle}</div>}
           </div>
           <div className="grow" />
-          <button className="icon-btn" onClick={onClose} aria-label="Close">
+          <button type="button" className="icon-btn" onClick={onClose} aria-label="Close">
             <Icon name="x" size={15} />
           </button>
         </div>
@@ -207,20 +259,84 @@ export function Modal({
   );
 }
 
+export function ConfirmModal({
+  title,
+  message,
+  confirmLabel = 'Confirm',
+  cancelLabel = 'Cancel',
+  danger = false,
+  busy = false,
+  onConfirm,
+  onClose,
+}: {
+  title: string;
+  message: string;
+  confirmLabel?: string;
+  cancelLabel?: string;
+  danger?: boolean;
+  busy?: boolean;
+  onConfirm: () => void | Promise<void>;
+  onClose: () => void;
+}) {
+  return (
+    <Modal title={title} onClose={onClose}>
+      <div className="stack">
+        <p className="muted" style={{ margin: 0, fontSize: 13, lineHeight: 1.55 }}>
+          {message}
+        </p>
+        <div className="row end" style={{ gap: 8 }}>
+          <button type="button" className="btn" data-autofocus onClick={onClose} disabled={busy}>
+            {cancelLabel}
+          </button>
+          <button
+            type="button"
+            className={`btn ${danger ? 'danger' : 'primary'}`}
+            disabled={busy}
+            onClick={() => void onConfirm()}
+          >
+            {busy ? 'Working…' : confirmLabel}
+          </button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+export function TableWrap({
+  label,
+  children,
+}: {
+  label: string;
+  children: ReactNode;
+}) {
+  return (
+    <div className="table-wrapper" tabIndex={0} role="region" aria-label={label}>
+      {children}
+    </div>
+  );
+}
+
 export function Field({
   label,
   hint,
+  error,
   children,
 }: {
   label: string;
   hint?: string;
+  error?: string | null;
   children: ReactNode;
 }) {
   return (
     <label className="field">
       <span>{label}</span>
       {children}
-      {hint && <span className="hint">{hint}</span>}
+      {hint && !error && <span className="hint">{hint}</span>}
+      {error && (
+        <span className="field-error" role="alert">
+          {error}
+        </span>
+      )}
     </label>
   );
 }

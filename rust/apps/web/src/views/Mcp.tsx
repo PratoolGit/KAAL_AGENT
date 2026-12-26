@@ -2,12 +2,37 @@ import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api';
 import type { McpRow } from '../types';
 import type { ViewProps } from '../App';
-import { Badge, Empty, Field, Modal, Panel, SearchInput, Toggle } from '../components/ui';
+import {
+  Badge,
+  ConfirmModal,
+  Empty,
+  Field,
+  Modal,
+  Panel,
+  SearchInput,
+  SkeletonRows,
+  TableWrap,
+  Toggle,
+} from '../components/ui';
 import { Icon } from '../icons';
+
+function isValidHttpUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
 
 export function McpView({ notify, refresh }: ViewProps) {
   const [servers, setServers] = useState<McpRow[]>([]);
   const [tools, setTools] = useState<{ name: string; description: string }[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [busyServerId, setBusyServerId] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<McpRow | null>(null);
+  const [deleting, setDeleting] = useState(false);
   const [adding, setAdding] = useState(false);
   const [form, setForm] = useState({
     name: '',
@@ -18,6 +43,7 @@ export function McpView({ notify, refresh }: ViewProps) {
     trusted: true,
   });
   const [busy, setBusy] = useState(false);
+  const [toolQuery, setToolQuery] = useState('');
 
   const load = useCallback(async () => {
     const data = await api.get<{ servers: McpRow[]; tools: { name: string; description: string }[] }>(
@@ -25,24 +51,46 @@ export function McpView({ notify, refresh }: ViewProps) {
     );
     setServers(data.servers);
     setTools(data.tools);
+    setLoadError(null);
   }, []);
 
   useEffect(() => {
-    void load().catch((error: Error) => notify(error.message, 'error'));
+    void load()
+      .catch((error: Error) => {
+        setLoadError(error.message);
+        notify(error.message, 'error');
+      })
+      .finally(() => setLoading(false));
   }, [load, notify]);
 
+  const commandError =
+    form.transport === 'stdio' && form.command.length > 0 && !form.command.trim()
+      ? 'Command is required.'
+      : null;
+  const urlError =
+    form.transport === 'http' && form.url.trim().length > 0 && !isValidHttpUrl(form.url.trim())
+      ? 'Enter a valid http:// or https:// URL.'
+      : null;
+  const canConnect =
+    !busy &&
+    form.name.trim().length > 0 &&
+    (form.transport === 'stdio'
+      ? form.command.trim().length > 0
+      : isValidHttpUrl(form.url.trim()));
+
   const add = async () => {
+    if (!canConnect) return;
     setBusy(true);
     try {
       const result = await api.post<{ tools: number }>('/mcp', {
-        name: form.name,
+        name: form.name.trim(),
         transport: form.transport,
-        command: form.transport === 'stdio' ? form.command : undefined,
+        command: form.transport === 'stdio' ? form.command.trim() : undefined,
         args:
           form.transport === 'stdio'
             ? form.args.split(/\s+/).filter((part) => part.length > 0)
             : undefined,
-        url: form.transport === 'http' ? form.url : undefined,
+        url: form.transport === 'http' ? form.url.trim() : undefined,
         trusted: form.trusted,
       });
       notify(`Server connected with ${result.tools} tools`);
@@ -58,6 +106,7 @@ export function McpView({ notify, refresh }: ViewProps) {
   };
 
   const action = async (row: McpRow, kind: 'start' | 'stop' | 'reconnect') => {
+    setBusyServerId(row.id);
     try {
       const result = await api.post<{ tools?: number }>(`/mcp/${row.id}/${kind}`);
       notify(
@@ -69,21 +118,27 @@ export function McpView({ notify, refresh }: ViewProps) {
       await refresh();
     } catch (error) {
       notify((error as Error).message, 'error');
+    } finally {
+      setBusyServerId(null);
     }
   };
 
-  const remove = async (row: McpRow) => {
+  const removeConfirmed = async () => {
+    if (!confirmDelete) return;
+    setDeleting(true);
     try {
-      await api.delete(`/mcp/${row.id}`);
+      await api.delete(`/mcp/${confirmDelete.id}`);
+      setConfirmDelete(null);
       await load();
       await refresh();
       notify('Server removed');
     } catch (error) {
       notify((error as Error).message, 'error');
+    } finally {
+      setDeleting(false);
     }
   };
 
-  const [toolQuery, setToolQuery] = useState('');
   const runningCount = servers.filter((s) => s.running).length;
   const trustedCount = servers.filter((s) => s.trusted).length;
   const visibleTools = tools.filter((t) => {
@@ -93,7 +148,24 @@ export function McpView({ notify, refresh }: ViewProps) {
 
   return (
     <div className="stack">
-      <div className="stat-strip" style={{ gridTemplateColumns: 'repeat(4, minmax(0, 1fr))' }}>
+      {loadError && (
+        <div className="banner error" role="alert">
+          <Icon name="alert" size={15} />
+          <span className="grow">Could not load MCP servers: {loadError}</span>
+          <button
+            type="button"
+            className="btn small"
+            onClick={() => {
+              setLoading(true);
+              void load().finally(() => setLoading(false));
+            }}
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
+      <div className="stat-strip cols-4">
         <div className="stat-strip-item" style={{ cursor: 'default' }}>
           <span className="stat-strip-label">Servers</span>
           <span className="stat-strip-value">{servers.length}</span>
@@ -118,60 +190,91 @@ export function McpView({ notify, refresh }: ViewProps) {
         title="MCP servers"
         subtitle="stdio or Streamable HTTP · tools appear automatically in the agent registry"
         actions={
-          <button className="btn primary small" onClick={() => setAdding(true)}>
+          <button type="button" className="btn primary small" onClick={() => setAdding(true)}>
             <Icon name="plus" size={14} /> Add server
           </button>
         }
         tight
       >
-        {servers.length === 0 ? (
-          <Empty title="No MCP servers" icon="mcp">
+        {loading ? (
+          <SkeletonRows count={3} />
+        ) : servers.length === 0 ? (
+          <Empty
+            title="No MCP servers"
+            icon="mcp"
+            action={
+              <button type="button" className="btn small" onClick={() => setAdding(true)}>
+                <Icon name="plus" size={13} /> Add first server
+              </button>
+            }
+          >
             Add a local stdio server or a remote HTTP endpoint. Server executables are optional
             dependencies — KAAL runs without them.
           </Empty>
         ) : (
           <div className="list">
-            {servers.map((row) => (
-              <div className="list-row" key={row.id}>
-                <span className={`dot ${row.running ? '' : 'off'}`} />
-                <div className="grow" style={{ minWidth: 0 }}>
-                  <div className="list-title">{row.name}</div>
-                  <div className="list-meta mono truncate">
-                    {row.transport === 'stdio' ? `${row.command} ${row.args.join(' ')}` : row.url}
+            {servers.map((row) => {
+              const rowBusy = busyServerId === row.id;
+              return (
+                <div className="list-row" key={row.id} style={{ flexWrap: 'wrap' }}>
+                  <span className={`dot ${row.running ? '' : 'off'}`} />
+                  <div className="grow" style={{ minWidth: 160 }}>
+                    <div className="list-title">{row.name}</div>
+                    <div className="list-meta mono truncate">
+                      {row.transport === 'stdio' ? `${row.command} ${row.args.join(' ')}` : row.url}
+                    </div>
                   </div>
-                </div>
-                <Badge tone={row.running ? 'green' : 'amber'}>
-                  {row.running ? 'running' : 'stopped'}
-                </Badge>
-                <Badge tone={row.toolCount > 0 ? 'cyan' : 'default'}>
-                  {row.toolCount} tools
-                </Badge>
-                <Badge tone={row.trusted ? 'cyan' : 'red'}>
-                  {row.trusted ? 'trusted' : 'untrusted'}
-                </Badge>
-                {row.running ? (
-                  <>
+                  <Badge tone={row.running ? 'green' : 'amber'}>
+                    {row.running ? 'running' : 'stopped'}
+                  </Badge>
+                  <Badge tone={row.toolCount > 0 ? 'cyan' : 'default'}>
+                    {row.toolCount} tools
+                  </Badge>
+                  <Badge tone={row.trusted ? 'cyan' : 'red'}>
+                    {row.trusted ? 'trusted' : 'untrusted'}
+                  </Badge>
+                  {row.running ? (
+                    <>
+                      <button
+                        type="button"
+                        className="btn small"
+                        disabled={rowBusy}
+                        onClick={() => void action(row, 'reconnect')}
+                        title="Restart the server and re-discover its tools"
+                      >
+                        {rowBusy ? 'Working…' : 'Reconnect'}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn small"
+                        disabled={rowBusy}
+                        onClick={() => void action(row, 'stop')}
+                      >
+                        Stop
+                      </button>
+                    </>
+                  ) : (
                     <button
+                      type="button"
                       className="btn small"
-                      onClick={() => void action(row, 'reconnect')}
-                      title="Restart the server and re-discover its tools"
+                      disabled={rowBusy}
+                      onClick={() => void action(row, 'start')}
                     >
-                      Reconnect
+                      {rowBusy ? 'Starting…' : 'Start'}
                     </button>
-                    <button className="btn small" onClick={() => void action(row, 'stop')}>
-                      Stop
-                    </button>
-                  </>
-                ) : (
-                  <button className="btn small" onClick={() => void action(row, 'start')}>
-                    Start
+                  )}
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    aria-label={`Delete ${row.name}`}
+                    disabled={rowBusy}
+                    onClick={() => setConfirmDelete(row)}
+                  >
+                    <Icon name="trash" size={13} />
                   </button>
-                )}
-                <button className="icon-btn" aria-label="Delete server" onClick={() => void remove(row)}>
-                  <Icon name="trash" size={13} />
-                </button>
-              </div>
-            ))}
+                </div>
+              );
+            })}
           </div>
         )}
       </Panel>
@@ -192,18 +295,28 @@ export function McpView({ notify, refresh }: ViewProps) {
         tight
       >
         {visibleTools.length === 0 ? (
-          <Empty title={tools.length === 0 ? 'No tools discovered yet' : 'No matching MCP tools'} icon="terminal">
+          <Empty
+            title={tools.length === 0 ? 'No tools discovered yet' : 'No matching MCP tools'}
+            icon="terminal"
+            action={
+              toolQuery && (
+                <button type="button" className="btn small" onClick={() => setToolQuery('')}>
+                  Clear search
+                </button>
+              )
+            }
+          >
             {tools.length === 0
               ? 'Tools appear here automatically once an MCP server connects.'
               : 'Try clearing the search query.'}
           </Empty>
         ) : (
-          <div style={{ overflowX: 'auto' }}>
+          <TableWrap label="MCP tools">
             <table className="table">
               <thead>
                 <tr>
-                  <th>Tool</th>
-                  <th>Description</th>
+                  <th scope="col">Tool</th>
+                  <th scope="col">Description</th>
                 </tr>
               </thead>
               <tbody>
@@ -215,7 +328,7 @@ export function McpView({ notify, refresh }: ViewProps) {
                 ))}
               </tbody>
             </table>
-          </div>
+          </TableWrap>
         )}
       </Panel>
 
@@ -233,10 +346,17 @@ export function McpView({ notify, refresh }: ViewProps) {
           subtitle="Configuration is stored in SQLite; secrets belong in the vault"
           onClose={() => setAdding(false)}
         >
-          <div className="stack">
+          <form
+            className="stack"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void add();
+            }}
+          >
             <Field label="Name">
               <input
                 className="input"
+                data-autofocus
                 value={form.name}
                 onChange={(event) => setForm({ ...form, name: event.target.value })}
                 placeholder="filesystem"
@@ -256,9 +376,10 @@ export function McpView({ notify, refresh }: ViewProps) {
             </Field>
             {form.transport === 'stdio' ? (
               <>
-                <Field label="Command">
+                <Field label="Command" error={commandError}>
                   <input
                     className="input"
+                    aria-invalid={Boolean(commandError)}
                     value={form.command}
                     onChange={(event) => setForm({ ...form, command: event.target.value })}
                     placeholder="npx"
@@ -269,14 +390,15 @@ export function McpView({ notify, refresh }: ViewProps) {
                     className="input"
                     value={form.args}
                     onChange={(event) => setForm({ ...form, args: event.target.value })}
-                    placeholder="-y @modelcontextprotocol/server-filesystem C:\\Users"
+                    placeholder="-y @modelcontextprotocol/server-filesystem C:\Users"
                   />
                 </Field>
               </>
             ) : (
-              <Field label="URL">
+              <Field label="URL" error={urlError}>
                 <input
                   className="input"
+                  aria-invalid={Boolean(urlError)}
                   value={form.url}
                   onChange={(event) => setForm({ ...form, url: event.target.value })}
                   placeholder="https://example.com/mcp"
@@ -289,19 +411,27 @@ export function McpView({ notify, refresh }: ViewProps) {
               label="Trust this server"
             />
             <div className="row end">
-              <button className="btn" onClick={() => setAdding(false)}>
+              <button type="button" className="btn" onClick={() => setAdding(false)}>
                 Cancel
               </button>
-              <button
-                className="btn primary"
-                disabled={busy || !form.name.trim()}
-                onClick={() => void add()}
-              >
+              <button type="submit" className="btn primary" disabled={!canConnect}>
                 {busy ? 'Connecting…' : 'Connect'}
               </button>
             </div>
-          </div>
+          </form>
         </Modal>
+      )}
+
+      {confirmDelete && (
+        <ConfirmModal
+          title="Remove MCP server?"
+          message={`Remove “${confirmDelete.name}” and disconnect its tools from KAAL?`}
+          confirmLabel="Remove"
+          danger
+          busy={deleting}
+          onConfirm={removeConfirmed}
+          onClose={() => setConfirmDelete(null)}
+        />
       )}
     </div>
   );

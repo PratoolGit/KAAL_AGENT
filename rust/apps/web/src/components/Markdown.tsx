@@ -180,12 +180,12 @@ export function Markdown({ content }: { content: string }) {
         i++;
       }
       blocks.push(
-        <div key={`tbl-${i}`} className="md-table-wrap">
+        <div key={`tbl-${i}`} className="md-table-wrap table-wrapper" tabIndex={0} role="region" aria-label="Markdown table">
           <table className="table md-table">
             <thead>
               <tr>
                 {headers.map((header, col) => (
-                  <th key={col}>{renderInline(header, `th-${i}-${col}`)}</th>
+                  <th key={col} scope="col">{renderInline(header, `th-${i}-${col}`)}</th>
                 ))}
               </tr>
             </thead>

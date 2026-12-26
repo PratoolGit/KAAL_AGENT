@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../api';
 import type { IntegrationCatalogRow, IntegrationRow, OAuthProviderRow } from '../types';
 import type { ViewProps } from '../App';
-import { Badge, Empty, Field, Modal, Panel, SearchInput, formatTime } from '../components/ui';
+import { Badge, ConfirmModal, Empty, Field, Modal, Panel, SearchInput, formatTime } from '../components/ui';
 import { Icon } from '../icons';
 import { GoogleAccountView } from './GoogleAccount';
 
@@ -64,6 +64,9 @@ export function IntegrationsView({ notify, refresh }: ViewProps) {
   const [busy, setBusy] = useState<string | null>(null);
   const [pendingKind, setPendingKind] = useState<string | null>(null);
   const [verifyingId, setVerifyingId] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [confirmRemove, setConfirmRemove] = useState<IntegrationRow | null>(null);
+  const [removing, setRemoving] = useState(false);
   const popup = useRef<Window | null>(null);
 
   const load = useCallback(async () => {
@@ -76,10 +79,14 @@ export function IntegrationsView({ notify, refresh }: ViewProps) {
     setCatalog(data.catalog);
     setConfigured(data.configured);
     setOauthKinds(new Set(providers.providers.map((provider) => provider.kind)));
+    setLoadError(null);
   }, []);
 
   useEffect(() => {
-    void load().catch((error: Error) => notify(error.message, 'error'));
+    void load().catch((error: Error) => {
+      setLoadError(error.message);
+      notify(error.message, 'error');
+    });
   }, [load, notify]);
 
   const [search, setSearch] = useState('');
@@ -244,14 +251,19 @@ export function IntegrationsView({ notify, refresh }: ViewProps) {
     }
   };
 
-  const remove = async (row: IntegrationRow) => {
+  const removeConfirmed = async () => {
+    if (!confirmRemove) return;
+    setRemoving(true);
     try {
-      await api.delete(`/integrations/${row.id}`);
-      notify(`${row.name} removed`);
+      await api.delete(`/integrations/${confirmRemove.id}`);
+      notify(`${confirmRemove.name} removed`);
+      setConfirmRemove(null);
       await load();
       await refresh();
     } catch (error) {
       notify((error as Error).message, 'error');
+    } finally {
+      setRemoving(false);
     }
   };
 
@@ -279,7 +291,17 @@ export function IntegrationsView({ notify, refresh }: ViewProps) {
     <div className="stack">
       <GoogleAccountView notify={notify} refresh={refresh} />
 
-      <div className="stat-strip" style={{ gridTemplateColumns: 'repeat(4, minmax(0, 1fr))' }}>
+      {loadError && (
+        <div className="banner error" role="alert">
+          <Icon name="alert" size={15} />
+          <span className="grow">Could not load integrations: {loadError}</span>
+          <button type="button" className="btn small" onClick={() => void load()}>
+            Retry
+          </button>
+        </div>
+      )}
+
+      <div className="stat-strip cols-4">
         <div className="stat-strip-item" style={{ cursor: 'default' }}>
           <span className="stat-strip-label">Connected</span>
           <span className="stat-strip-value" style={{ color: connectedCount > 0 ? 'var(--green)' : undefined }}>
@@ -373,9 +395,10 @@ export function IntegrationsView({ notify, refresh }: ViewProps) {
                   )}
                   <div className="grow" />
                   <button
+                    type="button"
                     className="icon-btn"
                     aria-label={`Remove ${row.name}`}
-                    onClick={() => void remove(row)}
+                    onClick={() => setConfirmRemove(row)}
                   >
                     <Icon name="trash" size={13} />
                   </button>
@@ -423,7 +446,24 @@ export function IntegrationsView({ notify, refresh }: ViewProps) {
         </div>
 
         {visibleCatalog.length === 0 ? (
-          <Empty title={catalog.length === 0 ? 'Loading connectors' : 'No matching connectors'} icon="integrations" />
+          <Empty
+            title={catalog.length === 0 ? 'Loading connectors' : 'No matching connectors'}
+            icon="integrations"
+            action={
+              (search || category !== 'all') && (
+                <button
+                  type="button"
+                  className="btn small"
+                  onClick={() => {
+                    setSearch('');
+                    setCategory('all');
+                  }}
+                >
+                  Clear filters
+                </button>
+              )
+            }
+          />
         ) : (
           <div className="grid cols-3 stagger">
             {visibleCatalog.map((entry) => {
@@ -603,6 +643,18 @@ export function IntegrationsView({ notify, refresh }: ViewProps) {
             </div>
           </div>
         </Modal>
+      )}
+
+      {confirmRemove && (
+        <ConfirmModal
+          title="Remove integration?"
+          message={`Remove “${confirmRemove.name}” and delete any stored credentials from the vault?`}
+          confirmLabel="Remove"
+          danger
+          busy={removing}
+          onConfirm={removeConfirmed}
+          onClose={() => setConfirmRemove(null)}
+        />
       )}
     </div>
   );

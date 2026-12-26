@@ -511,7 +511,7 @@ export function LiveView({ boot, notify, refresh }: ViewProps) {
             ) : undefined
           }
         >
-          <div className="transcript" style={{ maxHeight: 280 }}>
+          <div className="transcript" style={{ maxHeight: 280 }} aria-live="polite" aria-label="Voice transcript">
             {turns.length === 0 && !partial ? (
               <div className="empty">
                 <Icon name="live" size={20} />
@@ -552,16 +552,19 @@ export function LiveView({ boot, notify, refresh }: ViewProps) {
                 if (event.key === 'Enter' && typedPrompt.trim()) {
                   const text = typedPrompt;
                   setTypedPrompt('');
+                  setError(null);
                   void handleUtterance(text);
                 }
               }}
             />
             <button
+              type="button"
               className="btn primary small"
               disabled={!typedPrompt.trim() || phase === 'thinking'}
               onClick={() => {
                 const text = typedPrompt;
                 setTypedPrompt('');
+                setError(null);
                 void handleUtterance(text);
               }}
             >

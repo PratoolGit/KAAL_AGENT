@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from '../api';
 import type { ActivityRow, AuditRow } from '../types';
 import type { ViewProps } from '../App';
@@ -9,20 +9,30 @@ export function ActivityView({ notify }: ViewProps) {
   const [executions, setExecutions] = useState<ActivityRow[]>([]);
   const [audit, setAudit] = useState<AuditRow[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [tab, setTab] = useState<'all' | 'executions' | 'audit'>('all');
   const [query, setQuery] = useState('');
   const [failuresOnly, setFailuresOnly] = useState(false);
 
-  useEffect(() => {
-    void api
-      .get<{ executions: ActivityRow[]; audit: AuditRow[] }>('/activity?limit=150')
-      .then((data) => {
-        setExecutions(data.executions);
-        setAudit(data.audit);
-      })
-      .catch((error: Error) => notify(error.message, 'error'))
-      .finally(() => setLoading(false));
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const data = await api.get<{ executions: ActivityRow[]; audit: AuditRow[] }>('/activity?limit=150');
+      setExecutions(data.executions);
+      setAudit(data.audit);
+      setLoadError(null);
+    } catch (error) {
+      const msg = (error as Error).message;
+      setLoadError(msg);
+      notify(msg, 'error');
+    } finally {
+      setLoading(false);
+    }
   }, [notify]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
 
   const filteredExec = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -50,7 +60,21 @@ export function ActivityView({ notify }: ViewProps) {
     });
   }, [audit, query, failuresOnly]);
 
-  if (loading) {
+  const exportLog = () => {
+    const blob = new Blob(
+      [JSON.stringify({ executions: filteredExec, audit: filteredAudit, exportedAt: new Date().toISOString() }, null, 2)],
+      { type: 'application/json' },
+    );
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `kaal-activity-${new Date().toISOString().slice(0, 10)}.json`;
+    link.click();
+    URL.revokeObjectURL(url);
+    notify('Activity log exported');
+  };
+
+  if (loading && executions.length === 0 && audit.length === 0 && !loadError) {
     return (
       <Panel title="Activity Center" subtitle="Loading recent executions and audit trail…">
         <SkeletonRows count={5} />
@@ -59,14 +83,25 @@ export function ActivityView({ notify }: ViewProps) {
   }
 
   const okExec = executions.filter((r) => r.success).length;
-  const failExec = executions.length - okExec;
+  const failTotal = executions.filter((r) => !r.success).length + audit.filter((r) => r.outcome !== 'ok').length;
 
   return (
     <div className="stack">
-      <div className="stat-strip" style={{ gridTemplateColumns: 'repeat(4, minmax(0, 1fr))' }} role="group" aria-label="Activity summary">
+      {loadError && (
+        <div className="banner error" role="alert">
+          <Icon name="alert" size={15} />
+          <span className="grow">Could not load activity: {loadError}</span>
+          <button type="button" className="btn small" onClick={() => void load()}>
+            Retry
+          </button>
+        </div>
+      )}
+
+      <div className="stat-strip cols-4" role="group" aria-label="Activity summary">
         <button
           type="button"
           className={`stat-strip-item ${tab === 'all' && !failuresOnly ? 'active' : ''}`}
+          aria-pressed={tab === 'all' && !failuresOnly}
           onClick={() => { setTab('all'); setFailuresOnly(false); }}
         >
           <span className="stat-strip-label">Total runs</span>
@@ -75,6 +110,7 @@ export function ActivityView({ notify }: ViewProps) {
         <button
           type="button"
           className={`stat-strip-item ${tab === 'executions' && !failuresOnly ? 'active' : ''}`}
+          aria-pressed={tab === 'executions' && !failuresOnly}
           onClick={() => { setTab('executions'); setFailuresOnly(false); }}
         >
           <span className="stat-strip-label">Succeeded</span>
@@ -83,14 +119,16 @@ export function ActivityView({ notify }: ViewProps) {
         <button
           type="button"
           className={`stat-strip-item ${failuresOnly ? 'active' : ''}`}
+          aria-pressed={failuresOnly}
           onClick={() => setFailuresOnly((cur) => !cur)}
         >
-          <span className="stat-strip-label">Failed</span>
-          <span className="stat-strip-value" style={{ color: failExec > 0 ? 'var(--red)' : undefined }}>{failExec}</span>
+          <span className="stat-strip-label">Failures</span>
+          <span className="stat-strip-value" style={{ color: failTotal > 0 ? 'var(--red)' : undefined }}>{failTotal}</span>
         </button>
         <button
           type="button"
           className={`stat-strip-item ${tab === 'audit' && !failuresOnly ? 'active' : ''}`}
+          aria-pressed={tab === 'audit' && !failuresOnly}
           onClick={() => { setTab('audit'); setFailuresOnly(false); }}
         >
           <span className="stat-strip-label">Audit events</span>
@@ -121,13 +159,28 @@ export function ActivityView({ notify }: ViewProps) {
             ))}
           </div>
         </div>
-        <button
-          type="button"
-          className={`btn small ${failuresOnly ? 'danger' : ''}`}
-          onClick={() => setFailuresOnly((cur) => !cur)}
-        >
-          {failuresOnly ? 'Showing failures' : 'Failures only'}
-        </button>
+        <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            className={`btn small ${failuresOnly ? 'danger' : ''}`}
+            aria-pressed={failuresOnly}
+            onClick={() => setFailuresOnly((cur) => !cur)}
+          >
+            {failuresOnly ? 'Showing failures' : 'Failures only'}
+          </button>
+          <button type="button" className="btn small" onClick={exportLog}>
+            <Icon name="download" size={13} /> Export
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label="Refresh activity"
+            title="Refresh"
+            onClick={() => void load()}
+          >
+            <Icon name="refresh" size={14} />
+          </button>
+        </div>
       </div>
 
       <div className={`grid ${tab === 'all' ? 'cols-2' : ''}`} style={{ alignItems: 'start' }}>

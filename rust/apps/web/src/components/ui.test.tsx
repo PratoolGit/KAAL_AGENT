@@ -1,6 +1,6 @@
-import { render, screen } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
-import { Badge, Empty, Panel, formatTime } from './ui';
+import { fireEvent, render, screen } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
+import { Badge, ConfirmModal, Empty, Field, Panel, TableWrap, formatTime } from './ui';
 
 describe('formatTime', () => {
   it('formats ISO timestamps', () => {
@@ -44,5 +44,57 @@ describe('Empty', () => {
     );
     expect(screen.getByText('No memories')).toBeInTheDocument();
     expect(screen.getByText('Add one to begin.')).toBeInTheDocument();
+  });
+});
+
+describe('Field', () => {
+  it('renders inline alert error and hides hint when invalid', () => {
+    render(
+      <Field label="Budget" hint="Helpful hint" error="Must be >= 0">
+        <input aria-label="Budget" />
+      </Field>,
+    );
+    expect(screen.getByRole('alert')).toHaveTextContent('Must be >= 0');
+    expect(screen.queryByText('Helpful hint')).not.toBeInTheDocument();
+  });
+});
+
+describe('ConfirmModal', () => {
+  it('invokes confirm and close callbacks', () => {
+    const onConfirm = vi.fn();
+    const onClose = vi.fn();
+    render(
+      <ConfirmModal
+        title="Delete item?"
+        message="This cannot be undone."
+        confirmLabel="Delete"
+        danger
+        onConfirm={onConfirm}
+        onClose={onClose}
+      />,
+    );
+    expect(screen.getByRole('dialog', { name: 'Delete item?' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('TableWrap', () => {
+  it('exposes a keyboard-focusable labeled region', () => {
+    render(
+      <TableWrap label="MCP tools">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Tool</th>
+            </tr>
+          </thead>
+        </table>
+      </TableWrap>,
+    );
+    const region = screen.getByRole('region', { name: 'MCP tools' });
+    expect(region).toHaveAttribute('tabindex', '0');
   });
 });

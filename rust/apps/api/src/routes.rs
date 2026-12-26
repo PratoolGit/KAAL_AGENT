@@ -125,7 +125,10 @@ pub fn router_with_dist(state: Arc<AppState>, dist: std::path::PathBuf) -> Route
         .route("/tools", get(list_tools))
         .route("/agents", get(list_agents))
         .route("/automations", get(list_automations).post(save_automation))
-        .route("/automations/{id}", delete(delete_automation))
+        .route(
+            "/automations/{id}",
+            delete(delete_automation).patch(update_automation),
+        )
         .route("/automations/{id}/run", post(run_automation))
         .route("/automations/{id}/runs", get(automation_runs))
         .route("/mcp", get(list_mcp).post(save_mcp))
@@ -653,6 +656,8 @@ async fn chat(
             } else {
                 Box::new(SuspendForUser)
             };
+            let user_msg = kaal_core::Message::new(conversation_id, kaal_core::Role::User, &text);
+            let _ = state_clone.db.insert_message(&user_msg).await;
             match runtime
                 .run(
                     &text,
@@ -670,21 +675,39 @@ async fn chat(
                             answer,
                             verification,
                             ..
-                        } => json!({
-                            "type": "done",
-                            "content": answer,
-                            "verification": verification,
-                            "taskId": task.id.as_uuid().to_string(),
-                            "status": task.status.as_str(),
-                            "model": model_id,
-                        }),
-                        kaal_agent::RunOutcome::Plan { plan, .. } => json!({
-                            "type": "done",
-                            "content": plan,
-                            "taskId": task.id.as_uuid().to_string(),
-                            "status": "planned",
-                            "model": model_id,
-                        }),
+                        } => {
+                            let mut assistant_msg = kaal_core::Message::new(
+                                conversation_id,
+                                kaal_core::Role::Assistant,
+                                answer,
+                            );
+                            assistant_msg.model = Some(model_id.clone());
+                            let _ = state_clone.db.insert_message(&assistant_msg).await;
+                            json!({
+                                "type": "done",
+                                "content": answer,
+                                "verification": verification,
+                                "taskId": task.id.as_uuid().to_string(),
+                                "status": task.status.as_str(),
+                                "model": model_id,
+                            })
+                        }
+                        kaal_agent::RunOutcome::Plan { plan, .. } => {
+                            let mut assistant_msg = kaal_core::Message::new(
+                                conversation_id,
+                                kaal_core::Role::Assistant,
+                                plan,
+                            );
+                            assistant_msg.model = Some(model_id.clone());
+                            let _ = state_clone.db.insert_message(&assistant_msg).await;
+                            json!({
+                                "type": "done",
+                                "content": plan,
+                                "taskId": task.id.as_uuid().to_string(),
+                                "status": "planned",
+                                "model": model_id,
+                            })
+                        }
                         kaal_agent::RunOutcome::AwaitingApproval { approval, .. } => json!({
                             "type": "approval",
                             "taskId": task.id.as_uuid().to_string(),
@@ -753,6 +776,8 @@ async fn add_memory(State(state): State<Arc<AppState>>, Json(body): Json<Value>)
     let content = body
         .get("content")
         .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         .ok_or_else(|| KaalError::InvalidInput("content is required".into()))?;
     let kind = kaal_core::MemoryKind::parse(
         body.get("kind")
@@ -765,7 +790,12 @@ async fn add_memory(State(state): State<Arc<AppState>>, Json(body): Json<Value>)
         .and_then(|v| v.as_array())
         .map(|a| {
             a.iter()
-                .filter_map(|t| t.as_str().map(str::to_string))
+                .filter_map(|t| {
+                    t.as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                })
                 .collect()
         })
         .unwrap_or_default();
@@ -794,14 +824,29 @@ async fn update_memory(
         .await?
         .ok_or_else(|| KaalError::NotFound("memory".into()))?;
     if let Some(content) = body.get("content").and_then(|v| v.as_str()) {
-        item.content = content.to_string();
-        item.content_hash = kaal_core::text::content_hash(content);
+        let trimmed = content.trim();
+        if trimmed.is_empty() {
+            return Err(KaalError::InvalidInput("content cannot be empty".into()).into());
+        }
+        item.content = trimmed.to_string();
+        item.content_hash = kaal_core::text::content_hash(trimmed);
     }
     if let Some(importance) = body.get("importance").and_then(|v| v.as_f64()) {
         item.importance = (importance as f32).clamp(0.0, 1.0);
     }
     if let Some(kind) = body.get("kind").and_then(|v| v.as_str()) {
         item.kind = kaal_core::MemoryKind::parse(kind).unwrap_or(item.kind);
+    }
+    if let Some(tags) = body.get("tags").and_then(|v| v.as_array()) {
+        item.tags = tags
+            .iter()
+            .filter_map(|t| {
+                t.as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            })
+            .collect();
     }
     item.updated_at = chrono::Utc::now();
     state.db.update_memory(&item).await?;
@@ -1008,6 +1053,51 @@ fn parse_trigger(value: &Value) -> Result<kaal_core::AutomationTrigger> {
         },
         _ => kaal_core::AutomationTrigger::Manual,
     })
+}
+
+async fn update_automation(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> ApiResult {
+    let id: kaal_core::AutomationId = id
+        .parse()
+        .map_err(|_| KaalError::InvalidInput("invalid automation id".into()))?;
+    let mut job = state
+        .db
+        .get_automation(id)
+        .await?
+        .ok_or_else(|| KaalError::NotFound("automation".into()))?;
+    let now = chrono::Utc::now();
+    if let Some(name) = body.get("name").and_then(|v| v.as_str()) {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err(KaalError::InvalidInput("name cannot be empty".into()).into());
+        }
+        job.name = trimmed.to_string();
+    }
+    if let Some(desc) = body.get("description") {
+        job.description = desc
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+    }
+    if let Some(enabled) = body.get("enabled").and_then(|v| v.as_bool()) {
+        job.enabled = enabled;
+    }
+    if let Some(trigger_val) = body.get("trigger") {
+        job.trigger = parse_trigger(trigger_val)?;
+    }
+    job.next_run_at = if job.enabled {
+        kaal_automation::next_run_for(&job.trigger, now)
+    } else {
+        None
+    };
+    job.updated_at = now;
+    kaal_automation::validate_job(&job)?;
+    state.db.upsert_automation(&job).await?;
+    Ok(Json(json!({ "automation": job })))
 }
 
 async fn delete_automation(

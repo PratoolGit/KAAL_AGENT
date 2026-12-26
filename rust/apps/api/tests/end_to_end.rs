@@ -227,6 +227,37 @@ async fn provider_crud_and_streaming_chat_persists_messages() {
             .unwrap_or("")
             .contains("from stub")
     );
+
+    // Execute-mode chat must also persist both messages in the conversation thread.
+    let exec_response = h
+        .client
+        .post(format!("{}/api/chat", h.base))
+        .bearer_auth(&h.token)
+        .json(&json!({"text": "run execute mode", "mode": "execute"}))
+        .send()
+        .await
+        .expect("execute chat");
+    assert_eq!(exec_response.status(), StatusCode::OK);
+    let exec_body = exec_response.text().await.expect("exec sse body");
+    let exec_conv_id = exec_body
+        .lines()
+        .find_map(|line| line.strip_prefix("data: "))
+        .and_then(|data| serde_json::from_str::<Value>(data).ok())
+        .and_then(|value| {
+            value
+                .get("conversationId")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .expect("execute conversation id");
+    let exec_msgs = h
+        .get(&format!("/api/conversations/{exec_conv_id}/messages"))
+        .await;
+    assert_eq!(
+        exec_msgs["messages"].as_array().map(Vec::len),
+        Some(2),
+        "execute-mode chat should persist user + assistant messages"
+    );
 }
 
 #[tokio::test]
@@ -248,7 +279,7 @@ async fn memory_roundtrip_and_search() {
         .client
         .patch(format!("{}/api/memory/{id}", h.base))
         .bearer_auth(&h.token)
-        .json(&json!({"content":"Deploys happen on Fridays","importance":0.9}))
+        .json(&json!({"content":"Deploys happen on Fridays","importance":0.9,"tags":["ops","release"]}))
         .send()
         .await
         .expect("patch memory");
@@ -259,6 +290,17 @@ async fn memory_roundtrip_and_search() {
         updated["memories"][0]["content"],
         json!("Deploys happen on Fridays")
     );
+    assert_eq!(updated["memories"][0]["tags"], json!(["ops", "release"]));
+
+    let blank = h
+        .client
+        .patch(format!("{}/api/memory/{id}", h.base))
+        .bearer_auth(&h.token)
+        .json(&json!({"content":"   "}))
+        .send()
+        .await
+        .expect("patch blank memory");
+    assert_eq!(blank.status(), StatusCode::BAD_REQUEST);
 
     let exported = h.get("/api/memory/export").await;
     assert!(exported["memories"].as_array().is_some());
@@ -290,6 +332,31 @@ async fn automation_runs_tool_steps() {
         .as_str()
         .expect("id")
         .to_string();
+
+    let paused = h
+        .client
+        .patch(format!("{}/api/automations/{id}", h.base))
+        .bearer_auth(&h.token)
+        .json(&json!({"enabled": false}))
+        .send()
+        .await
+        .expect("pause automation");
+    assert_eq!(paused.status(), StatusCode::OK);
+    let paused_body: Value = paused.json().await.expect("pause json");
+    assert_eq!(paused_body["automation"]["enabled"], json!(false));
+
+    let resumed = h
+        .client
+        .patch(format!("{}/api/automations/{id}", h.base))
+        .bearer_auth(&h.token)
+        .json(&json!({"enabled": true}))
+        .send()
+        .await
+        .expect("resume automation");
+    assert_eq!(resumed.status(), StatusCode::OK);
+    let resumed_body: Value = resumed.json().await.expect("resume json");
+    assert_eq!(resumed_body["automation"]["enabled"], json!(true));
+
     let (status, run) = h
         .post(&format!("/api/automations/{id}/run"), json!({}))
         .await;

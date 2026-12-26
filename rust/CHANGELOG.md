@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.4.0
+
+### Added — UI/UX & Accessibility
+
+- **Obsidian Workstation / Nocturne design polish**: Upgraded 4-step surface ladder with dark/light parity, WCAG AA `--dim` text contrast (`#828b9e` dark, `#5f6778` light), crisp `forced-colors` focus indicators, light-mode theme preview parity, skip-to-main-content link, and dynamic per-view `document.title`.
+- **Focus management & reusable primitives (`ui.tsx`)**: Added `useFocusTrap` (initial focus, `Tab`/`Shift+Tab` cycling, focus restore on close) to `Modal` and the Inbox & Approvals drawer; added reusable `ConfirmModal` for destructive actions (conversations, tasks, memories, automations, MCP servers, providers, integrations); added `Field` inline error alerts (`role="alert"` + `aria-invalid`); added keyboard-scrollable `TableWrap` with `scope="col"` headers.
+- **Chat workspace (`Chat.tsx`)**: Added responsive mobile threads drawer, conversation pin/unpin and inline rename (`PATCH /api/conversations/{id}`), delete confirmation modal, keyboard-accessible thread rows, smart auto-scroll with **Latest** jump pill, auto-growing composer textarea, loading skeletons, inline stream error recovery (**Retry** / **Restore to composer** / **Dismiss**), real `pause` icon for speech playback, and memoized `MessageItem` rendering to prevent re-rendering message Markdown ASTs during streaming.
+- **Memory (`Memory.tsx`)**: Added comma-separated tag editing for create and edit flows, loading skeletons, error retry banner, inline blank-content validation, clear-filters action, disambiguated edit/delete labels, and delete confirmation modal.
+- **Automations (`Automations.tsx`)**: Added live Active/Paused `Toggle` wired to new `PATCH /api/automations/{id}`, live JSON validation for step arguments, cron/event trigger validation, expand/collapse run history toggle, per-job running indicator, loading/error retry states, and delete confirmation modal.
+- **Activity Center (`Activity.tsx`)**: Added Refresh button, JSON export, error retry banner, `aria-pressed` feedback, and consistent failure counts across executions and security audit events.
+- **MCP & Agents (`Mcp.tsx`, `Agents.tsx`)**: Added strict stdio command / HTTP URL validation, per-server busy guards for Start/Stop/Reconnect, loading/error retry states, delete confirmation, accessible `TableWrap`, and clear-filter actions.
+- **Settings & Live Talk (`Settings.tsx`, `Live.tsx`, `Wizard.tsx`)**: Unlocked the Voice selector in Settings when local TTS or OpenAI TTS is available (matching Live Talk); added inline blur validation for Daily budget & Max context tokens; converted Add AI provider and Wizard Step 1 modals to validated `<form>` submissions; added `ConfirmModal` for provider removal; added `aria-live="polite"` transcript announcements and stale-error clearing on Live Talk.
+- **Mobile responsiveness (`390×844`)**: Replaced inline `gridTemplateColumns` overrides with responsive `.stat-strip.cols-3/4/5` classes; added `.hide-sm`, wrapped `.panel-head` cleanly, made `.segmented` tablists horizontally scrollable without clipping, kept hover-only row actions visible on touch devices (`@media (hover: none), (max-width: 768px)`), fixed `.home-shell::before` negative inset overflow, and hid the topbar model pill on narrow phones.
+- **App emblem, local TTS & consumer OAuth UX**: Full icon set generated from the KAAL emblem, backend offline synthesis fallback (OpenAI → Piper → Windows SAPI → browser system voice) with singleton `voicePlayer`, and consumer-first Google/OAuth screens with developer credentials tucked behind Advanced disclosures.
+
+### Fixed — Core & API
+
+- **Execute/Plan/Autonomous chat persistence (`apps/api/src/routes.rs`)**: Non-`ask` chat turns previously ran `AgentRuntime::run` without saving user or assistant messages to SQLite, leaving threads at `0 messages` and blank when reopened. Both user prompts and assistant replies/plans are now persisted in `messages` (and indexed by FTS5).
+- **Rules of Hooks crash (`App.tsx`)**: Moved `useMemo<ViewProps>` above conditional early returns so transitioning from loading to ready never throws a React hook ordering error.
+- **Automation toggle endpoint (`apps/api/src/routes.rs`)**: Added `PATCH /api/automations/{id}` to pause/resume or update automations with cron/job validation and recomputed `next_run_at`.
+- **Memory validation & persistence (`apps/api/src/routes.rs`, `crates/kaal-storage/src/repos/memory.rs`)**: Trimmed and rejected blank/whitespace-only content on `POST /api/memory` and `PATCH /api/memory/{id}`, persisted `tags` updates in `PATCH /api/memory/{id}`, and updated `kind` and `content_hash` in `Database::update_memory`.
+- **Tasks stat-strip filter mismatch (`Tasks.tsx`)**: Grouped `running`/`planning`/`pending` under **Active** and `failed`/`cancelled` under **Failed / Stopped** so stat-strip counts always match displayed rows.
+- **Graceful shutdown & TTS safety**: Wired `AppState::shutdown()` into Tauri tray Quit / exit to stop the scheduler and MCP stdio child processes cleanly; sanitized OpenAI TTS voice IDs.
+
+### Changed
+
+- Version bumped to `0.4.0` across `rust/Cargo.toml`, `rust/apps/web/package.json`, and `rust/apps/desktop/src-tauri/tauri.conf.json`.
+- Updated `rust/docs/RELEASING.md` to reference `.github/workflows/rust-windows-build.yml`, and updated root `README.md`, `rust/README.md`, `rust/PROGRESS.md`, and `rust/docs/ARCHITECTURE.md`.
+
 ## 0.3.0
 
 ### Fixed — integrations

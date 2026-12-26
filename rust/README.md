@@ -80,9 +80,9 @@ crates/kaal-updater   signed manifests, Ed25519 verification
 | Startup to `/api/health` | 81 ms |
 | Idle RSS | 13.1 MB |
 | RSS after bootstrap + 5 streamed turns | 16.2 MB |
-| Frontend bundle | 326 KB JS + 27 KB CSS (99 KB + 6.4 KB gzip) |
-| Rust tests | 290 across the workspace, passing |
-| Frontend tests | 18 (SSE client, API client, UI primitives, speech) |
+| Frontend bundle | 424 KB JS + 54 KB CSS (123 KB + 10.3 KB gzip) |
+| Rust tests | 354 across the workspace (`--exclude kaal-desktop`), passing |
+| Frontend tests | 40 (App lifecycle, Chat, Tasks, Automations, GoogleAccount, Markdown, KaalOrb, UI primitives, SSE/API, speech) |
 
 Windows figures depend on the machine; the same paths run in CI on `windows-latest`.
 See `PROGRESS.md` for verified status.

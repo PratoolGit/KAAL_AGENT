@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, streamChat } from '../api';
 import type { AgentRoleRow, ToolRow } from '../types';
 import type { ViewProps } from '../App';
-import { Badge, Empty, Panel, SearchInput, riskTone } from '../components/ui';
+import { Badge, Empty, Panel, SearchInput, TableWrap, riskTone } from '../components/ui';
 import { Icon } from '../icons';
 
 interface PermissionRow {
@@ -151,7 +151,7 @@ export function AgentsView({ boot, refresh, notify, navigate }: ViewProps) {
 
   return (
     <div className="stack">
-      <div className="stat-strip" style={{ gridTemplateColumns: 'repeat(4, minmax(0, 1fr))' }}>
+      <div className="stat-strip cols-4">
         <div className="stat-strip-item" style={{ cursor: 'default' }}>
           <span className="stat-strip-label">Agents</span>
           <span className="stat-strip-value">{roles.length}</span>
@@ -288,13 +288,13 @@ export function AgentsView({ boot, refresh, notify, navigate }: ViewProps) {
       </Panel>
 
       <Panel title="Permission rules" subtitle="Per-category decisions, enforced directly in the Rust core" tight>
-        <div style={{ overflowX: 'auto' }}>
+        <TableWrap label="Permission rules">
           <table className="table">
             <thead>
               <tr>
-                <th>Category</th>
-                <th>Decision</th>
-                <th style={{ textAlign: 'right' }}>Policy</th>
+                <th scope="col">Category</th>
+                <th scope="col">Decision</th>
+                <th scope="col" style={{ textAlign: 'right' }}>Policy</th>
               </tr>
             </thead>
             <tbody>
@@ -319,11 +319,12 @@ export function AgentsView({ boot, refresh, notify, navigate }: ViewProps) {
                     </td>
                     <td>
                       <div className="row" style={{ justifyContent: 'flex-end' }}>
-                        <div className="segmented">
+                        <div className="segmented" role="group" aria-label={`Policy for ${category.replace(/_/g, ' ')}`}>
                           {['allow', 'ask', 'deny'].map((decision) => (
                             <button
                               key={decision}
                               type="button"
+                              aria-pressed={currentDecision === decision}
                               className={`segment ${currentDecision === decision ? 'active' : ''}`}
                               onClick={() => void decide(category, decision)}
                             >
@@ -338,7 +339,7 @@ export function AgentsView({ boot, refresh, notify, navigate }: ViewProps) {
               })}
             </tbody>
           </table>
-        </div>
+        </TableWrap>
       </Panel>
 
       <Panel
@@ -371,17 +372,34 @@ export function AgentsView({ boot, refresh, notify, navigate }: ViewProps) {
         tight
       >
         {visibleTools.length === 0 ? (
-          <Empty title="No matching tools" icon="terminal" />
+          <Empty
+            title="No matching tools"
+            icon="terminal"
+            action={
+              (toolQuery || riskFilter !== 'all') && (
+                <button
+                  type="button"
+                  className="btn small"
+                  onClick={() => {
+                    setToolQuery('');
+                    setRiskFilter('all');
+                  }}
+                >
+                  Clear filters
+                </button>
+              )
+            }
+          />
         ) : (
-          <div style={{ overflowX: 'auto' }}>
+          <TableWrap label="Tool registry">
             <table className="table">
               <thead>
                 <tr>
-                  <th>Tool</th>
-                  <th>Category</th>
-                  <th>Risk</th>
-                  <th>Source</th>
-                  <th>Approval</th>
+                  <th scope="col">Tool</th>
+                  <th scope="col">Category</th>
+                  <th scope="col">Risk</th>
+                  <th scope="col">Source</th>
+                  <th scope="col">Approval</th>
                 </tr>
               </thead>
               <tbody>
@@ -405,7 +423,7 @@ export function AgentsView({ boot, refresh, notify, navigate }: ViewProps) {
                 ))}
               </tbody>
             </table>
-          </div>
+          </TableWrap>
         )}
       </Panel>
     </div>

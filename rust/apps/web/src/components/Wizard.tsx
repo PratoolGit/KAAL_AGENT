@@ -81,11 +81,15 @@ export function Wizard({
       onClose={onClose}
       wide
     >
-      <div className="steps-dots" aria-label={`Step ${step + 1} of 4`}>
+      <nav aria-label="Setup progress" className="steps-dots">
         {[0, 1, 2, 3].map((index) => (
-          <span key={index} className={index <= step ? 'on' : ''} />
+          <span
+            key={index}
+            className={index <= step ? 'on' : ''}
+            aria-current={index === step ? 'step' : undefined}
+          />
         ))}
-      </div>
+      </nav>
 
       {step === 0 && (
         <div className="stack">
@@ -119,10 +123,10 @@ export function Wizard({
             </div>
           </div>
           <div className="row end">
-            <button className="btn ghost" onClick={() => void finish()}>
+            <button type="button" className="btn ghost" onClick={() => void finish()}>
               Skip setup
             </button>
-            <button className="btn primary" onClick={() => setStep(1)}>
+            <button type="button" className="btn primary" data-autofocus onClick={() => setStep(1)}>
               Get started
             </button>
           </div>
@@ -130,7 +134,17 @@ export function Wizard({
       )}
 
       {step === 1 && (
-        <div className="stack">
+        <form
+          className="stack"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (kind === 'local' || apiKey.trim().length >= 8) {
+              void addKey();
+            } else {
+              setError('Enter a valid API key (at least 8 characters), or pick Local endpoint.');
+            }
+          }}
+        >
           <div className="wizard-hero">
             <h1>Connect an AI provider</h1>
             <p>
@@ -144,9 +158,11 @@ export function Wizard({
                 key={card.id}
                 type="button"
                 className={`card-select ${kind === card.id ? 'active' : ''}`}
+                aria-pressed={kind === card.id}
                 onClick={() => {
                   setKind(card.id);
                   setBaseUrl(card.url);
+                  setError(null);
                 }}
               >
                 <div className="list-title">{card.name}</div>
@@ -157,12 +173,22 @@ export function Wizard({
           <Field
             label={kind === 'local' ? 'API key (optional for local)' : 'API key'}
             hint="Stored in the OS credential vault, never in SQLite."
+            error={
+              kind !== 'local' && apiKey.trim().length > 0 && apiKey.trim().length < 8
+                ? 'API key looks too short (minimum 8 characters).'
+                : null
+            }
           >
             <input
               className="input"
               type="password"
               value={apiKey}
-              onChange={(event) => setApiKey(event.target.value)}
+              autoComplete="off"
+              aria-invalid={kind !== 'local' && apiKey.trim().length > 0 && apiKey.trim().length < 8}
+              onChange={(event) => {
+                setApiKey(event.target.value);
+                if (error) setError(null);
+              }}
               placeholder={kind === 'local' ? 'Optional' : 'sk-…'}
             />
           </Field>
@@ -174,24 +200,29 @@ export function Wizard({
               placeholder="https://openrouter.ai/api/v1"
             />
           </Field>
-          {error && <div className="banner">{error}</div>}
+          {error && (
+            <div className="banner error" role="alert">
+              <Icon name="alert" size={15} />
+              <span>{error}</span>
+            </div>
+          )}
           <div className="row">
-            <button className="btn ghost" onClick={() => setStep(2)}>
+            <button type="button" className="btn ghost" onClick={() => setStep(2)}>
               Skip for now
             </button>
             <div className="grow" />
-            <button className="btn" onClick={() => setStep(0)}>
+            <button type="button" className="btn" onClick={() => setStep(0)}>
               Back
             </button>
             <button
+              type="submit"
               className="btn primary"
               disabled={busy || (kind !== 'local' && apiKey.trim().length < 8)}
-              onClick={() => void addKey()}
             >
               {busy ? 'Saving…' : 'Connect & continue'}
             </button>
           </div>
-        </div>
+        </form>
       )}
 
       {step === 2 && (

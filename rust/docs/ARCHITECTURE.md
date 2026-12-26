@@ -64,8 +64,11 @@ request → intent → plan → permission evaluation → tool selection → exe
 
 - Modes: `ask` (no tools), `plan` (plan only), `execute` (tools under policy),
   `autonomous` (multi-step until done or limits hit).
+- All chat modes persist both user prompts and assistant replies/plans to `messages` so
+  threads remain intact across navigation and FTS5 search.
 - Steps persist in `task_steps`; a task is only complete when verification passes.
 - Proposed, running, succeeded and failed steps are distinct states in API and UI.
+- Automations support pause/resume and live updates via `PATCH /api/automations/{id}`.
 
 ## Model routing
 

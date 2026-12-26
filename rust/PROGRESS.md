@@ -1,6 +1,14 @@
 # KAAL Rust rebuild — progress
 
-Updated: 2026-12-24 · version 0.3.0 (next: 0.4.0)
+Updated: 2026-12-26 · version 0.4.0 (next: 0.5.0)
+
+## 0.4.0 — UI/UX Polish, Accessibility, Mobile Fixes & Persistence Hardening (Dec 2026)
+
+- **Chat & persistence**: Fixed `execute`/`plan`/`autonomous` chat turns not persisting user/assistant messages to SQLite (`apps/api/src/routes.rs`); added mobile threads drawer, thread pin/rename (`PATCH /api/conversations/{id}`), delete confirmation modal, keyboard-accessible thread rows, smart auto-scroll with **Latest** pill, auto-growing textarea, stream error recovery (Retry / Restore / Dismiss), real `pause` icon, loading skeletons, and memoized `MessageItem` rendering.
+- **Automations & Memory**: Added `PATCH /api/automations/{id}` with Active/Paused toggle and live JSON/trigger validation; added Memory tags editing, blank-content rejection (`POST`/`PATCH /api/memory`), and persisted `kind` + `content_hash` in `Database::update_memory`.
+- **Tasks, Activity, MCP, Agents & Settings**: Fixed Tasks stat-strip count/filter mismatch (`Active` & `Failed / Stopped`), added Activity Refresh/Export/Retry, added MCP strict stdio/HTTP validation and per-server busy guards, unlocked Settings Voice selector for local/OpenAI TTS, added inline blur validation for Daily budget & Max context tokens, added validated `<form>` modals, and added `ConfirmModal` across destructive actions.
+- **Accessibility & mobile (`390×844`)**: Fixed `App.tsx` Rules of Hooks crash (`useMemo` above early returns), added `useFocusTrap` for modals/drawer, skip link, dynamic `document.title`, WCAG AA `--dim` contrast in dark/light themes, `forced-colors` focus outline, `TableWrap` with `scope="col"`, responsive `.stat-strip.cols-3/4/5`, `.panel-head` wrapping, scrollable `.segmented` tablists, `.hide-sm`, and touch-visible row actions.
+- **Tests & QA**: Verified with 40/40 frontend tests (`vitest`), `tsc --noEmit`, `tsc -b && vite build`, `cargo fmt --check`, `cargo clippy --workspace --exclude kaal-desktop --all-targets -- -D warnings`, 354/354 Rust workspace tests (`--exclude kaal-desktop`), and live desktop (`1280×800`) + mobile (`390×844`) browser QA against `kaal-api` + `mock-provider.py`.
 
 ## Critical UI, Voice Output, App Emblem & Consumer OAuth Repair (Dec 2026)
 

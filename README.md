@@ -1,9 +1,11 @@
 # KAAL — Personal Intelligence
 
+> **Active version (`v0.4.0`):** The primary native desktop workstation (Rust core + Tauri 2 + React 19 + SQLite/FTS5) lives under [`rust/`](rust/README.md). See [`rust/CHANGELOG.md`](rust/CHANGELOG.md), [`rust/PROGRESS.md`](rust/PROGRESS.md), and [`rust/docs/RELEASING.md`](rust/docs/RELEASING.md) for current architecture, features, verified checks, and Windows installer releases. The root TypeScript / Fastify / PGlite workspace below is retained as the earlier alpha prototype.
+
 KAAL is a persistent personal AI assistant designed to understand objectives, plan multi-step work, remember useful context, route requests across model providers, and act through explicitly authorized cloud integrations and paired local devices.
 
 <aside>
-  **KAAL Alpha · Database Explorer + Native Windows Desktop** — the repository includes authenticated chat, automatic model routing, PostgreSQL-backed long-term memory, structured plans, an allowlisted built-in tool registry, a durable task worker with checkpoints and recovery, exact-action approvals, official WhatsApp Business webhook intake, and a React control panel. It is not yet the complete KAAL product described in the SRS.
+  **Legacy Alpha · Database Explorer + Node Runtime** — the root TypeScript workspace includes authenticated chat, automatic model routing, PostgreSQL-backed long-term memory, structured plans, an allowlisted built-in tool registry, a durable task worker with checkpoints and recovery, exact-action approvals, official WhatsApp Business webhook intake, and a React control panel. For active development and packaged releases, use [`rust/`](rust/README.md).
 </aside>
 
 ## Product principles

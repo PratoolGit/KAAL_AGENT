@@ -44,14 +44,16 @@ impl Database {
 
     pub async fn update_memory(&self, item: &MemoryItem) -> Result<()> {
         let result = sqlx::query(
-            "UPDATE memory_items SET content = ?, summary = ?, tags = ?, importance = ?, confidence = ?, \
-             superseded_by = ?, updated_at = ?, expires_at = ? WHERE id = ?",
+            "UPDATE memory_items SET kind = ?, content = ?, summary = ?, tags = ?, importance = ?, confidence = ?, \
+             content_hash = ?, superseded_by = ?, updated_at = ?, expires_at = ? WHERE id = ?",
         )
+        .bind(item.kind.as_str())
         .bind(&item.content)
         .bind(&item.summary)
         .bind(serde_json::to_string(&item.tags)?)
         .bind(item.importance as f64)
         .bind(item.confidence as f64)
+        .bind(&item.content_hash)
         .bind(item.superseded_by.map(|m| m.as_uuid().to_string()))
         .bind(now())
         .bind(item.expires_at.map(|t| t.to_rfc3339()))

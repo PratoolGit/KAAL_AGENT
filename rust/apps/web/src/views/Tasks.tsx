@@ -2,7 +2,17 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from '../api';
 import type { TaskRow, TaskStep } from '../types';
 import type { ViewProps } from '../App';
-import { Badge, Empty, Panel, SearchInput, SkeletonRows, formatTime, humanizeStatus, riskTone } from '../components/ui';
+import {
+  Badge,
+  ConfirmModal,
+  Empty,
+  Panel,
+  SearchInput,
+  SkeletonRows,
+  formatTime,
+  humanizeStatus,
+  riskTone,
+} from '../components/ui';
 import { Icon } from '../icons';
 
 type Tone = 'green' | 'red' | 'cyan' | 'amber';
@@ -16,19 +26,25 @@ const tone = (status: string): Tone =>
         ? 'cyan'
         : 'amber';
 
-const FILTERS = ['all', 'running', 'awaiting_approval', 'completed', 'failed', 'cancelled'];
+const ACTIVE_STATUSES = new Set(['running', 'planning', 'pending']);
+const FILTERS = ['all', 'running', 'awaiting_approval', 'completed', 'failed', 'cancelled'] as const;
+type FilterKey = (typeof FILTERS)[number] | 'issues';
 
 export function TasksView({ notify, approvals, decideApproval, startChatWithPrompt }: ViewProps) {
   const [tasks, setTasks] = useState<TaskRow[]>([]);
   const [selected, setSelected] = useState<TaskRow | null>(null);
   const [steps, setSteps] = useState<TaskStep[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [query, setQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState('all');
+  const [statusFilter, setStatusFilter] = useState<FilterKey>('all');
+  const [confirmDelete, setConfirmDelete] = useState<TaskRow | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   const loadTasks = useCallback(async () => {
     const data = await api.get<{ tasks: TaskRow[] }>('/tasks?limit=100');
     setTasks(data.tasks);
+    setLoadError(null);
     setSelected((current) =>
       current ? data.tasks.find((t) => t.id === current.id) ?? data.tasks[0] ?? null : data.tasks[0] ?? null,
     );
@@ -36,7 +52,10 @@ export function TasksView({ notify, approvals, decideApproval, startChatWithProm
 
   useEffect(() => {
     void loadTasks()
-      .catch((error: Error) => notify(error.message, 'error'))
+      .catch((error: Error) => {
+        setLoadError(error.message);
+        notify(error.message, 'error');
+      })
       .finally(() => setLoading(false));
   }, [loadTasks, notify]);
 
@@ -59,10 +78,10 @@ export function TasksView({ notify, approvals, decideApproval, startChatWithProm
 
   // Poll while any task is actively running.
   useEffect(() => {
-    const hasActive = tasks.some((t) => ['running', 'planning', 'pending'].includes(t.status));
+    const hasActive = tasks.some((t) => ACTIVE_STATUSES.has(t.status));
     if (!hasActive) return;
     const timer = window.setInterval(() => {
-      void loadTasks();
+      void loadTasks().catch(() => undefined);
       if (selected) void loadSteps(selected.id);
     }, 4000);
     return () => window.clearInterval(timer);
@@ -71,7 +90,16 @@ export function TasksView({ notify, approvals, decideApproval, startChatWithProm
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
     return tasks.filter((task) => {
-      if (statusFilter !== 'all' && task.status !== statusFilter) return false;
+      if (statusFilter === 'running' && !ACTIVE_STATUSES.has(task.status)) return false;
+      if (statusFilter === 'issues' && task.status !== 'failed' && task.status !== 'cancelled') return false;
+      if (
+        statusFilter !== 'all' &&
+        statusFilter !== 'running' &&
+        statusFilter !== 'issues' &&
+        task.status !== statusFilter
+      ) {
+        return false;
+      }
       if (q && !task.objective.toLowerCase().includes(q)) return false;
       return true;
     });
@@ -92,34 +120,67 @@ export function TasksView({ notify, approvals, decideApproval, startChatWithProm
     }
   };
 
-  const deleteTask = async (id: string) => {
+  const deleteTaskConfirmed = async () => {
+    if (!confirmDelete) return;
+    setDeleting(true);
     try {
-      await api.delete(`/tasks/${id}`);
+      await api.delete(`/tasks/${confirmDelete.id}`);
       notify('Task deleted');
+      setConfirmDelete(null);
       await loadTasks();
     } catch (error) {
       notify((error as Error).message, 'error');
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const copyText = async (value: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      notify('Copied to clipboard');
+    } catch {
+      notify('Could not access clipboard', 'error');
     }
   };
 
   const counts = useMemo(() => {
-    const running = tasks.filter((t) => ['running', 'planning', 'pending'].includes(t.status)).length;
+    const running = tasks.filter((t) => ACTIVE_STATUSES.has(t.status)).length;
     const awaiting = tasks.filter((t) => t.status === 'awaiting_approval').length;
     const completed = tasks.filter((t) => t.status === 'completed').length;
-    const failed = tasks.filter((t) => t.status === 'failed' || t.status === 'cancelled').length;
-    return { all: tasks.length, running, awaiting_approval: awaiting, completed, failed };
+    const issues = tasks.filter((t) => t.status === 'failed' || t.status === 'cancelled').length;
+    return { all: tasks.length, running, awaiting_approval: awaiting, completed, issues };
   }, [tasks]);
 
   return (
     <div className="stack">
-      <div className="stat-strip" role="group" aria-label="Task summary">
-        {[
-          { key: 'all', label: 'Total', value: counts.all },
-          { key: 'running', label: 'Running', value: counts.running },
-          { key: 'awaiting_approval', label: 'Approvals', value: counts.awaiting_approval },
-          { key: 'completed', label: 'Completed', value: counts.completed },
-          { key: 'failed', label: 'Failed', value: counts.failed },
-        ].map((item) => (
+      {loadError && (
+        <div className="banner error" role="alert">
+          <Icon name="alert" size={15} />
+          <span className="grow">Could not load tasks: {loadError}</span>
+          <button
+            type="button"
+            className="btn small"
+            onClick={() => {
+              setLoading(true);
+              void loadTasks().finally(() => setLoading(false));
+            }}
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
+      <div className="stat-strip cols-5" role="group" aria-label="Task summary">
+        {(
+          [
+            { key: 'all', label: 'Total', value: counts.all },
+            { key: 'running', label: 'Active', value: counts.running },
+            { key: 'awaiting_approval', label: 'Approvals', value: counts.awaiting_approval },
+            { key: 'completed', label: 'Completed', value: counts.completed },
+            { key: 'issues', label: 'Failed / Stopped', value: counts.issues },
+          ] as const
+        ).map((item) => (
           <button
             key={item.key}
             type="button"
@@ -150,7 +211,7 @@ export function TasksView({ notify, approvals, decideApproval, startChatWithProm
               className={`segment ${statusFilter === filter ? 'active' : ''}`}
               onClick={() => setStatusFilter(filter)}
             >
-              {humanizeStatus(filter)}
+              {filter === 'running' ? 'Active' : humanizeStatus(filter)}
             </button>
           ))}
         </div>
@@ -173,6 +234,7 @@ export function TasksView({ notify, approvals, decideApproval, startChatWithProm
                   type="button"
                   className={`list-row ${selected?.id === task.id ? 'selected' : ''}`}
                   style={{ textAlign: 'left', cursor: 'pointer' }}
+                  aria-current={selected?.id === task.id ? 'true' : undefined}
                   onClick={() => setSelected(task)}
                 >
                   <div className="grow">
@@ -194,21 +256,27 @@ export function TasksView({ notify, approvals, decideApproval, startChatWithProm
           actions={
             selected && (
               <div className="row" style={{ gap: 6 }}>
-                {['running', 'planning', 'pending', 'awaiting_approval'].includes(selected.status) && (
-                  <button className="btn small danger" onClick={() => void cancelTask(selected.id)}>
+                {(ACTIVE_STATUSES.has(selected.status) || selected.status === 'awaiting_approval') && (
+                  <button
+                    type="button"
+                    className="btn small danger"
+                    onClick={() => void cancelTask(selected.id)}
+                  >
                     <Icon name="stop" size={12} /> Cancel
                   </button>
                 )}
                 <button
+                  type="button"
                   className="btn small"
                   onClick={() => startChatWithPrompt(selected.objective)}
                 >
                   <Icon name="refresh" size={12} /> Re-run
                 </button>
                 <button
+                  type="button"
                   className="icon-btn"
                   aria-label="Delete task"
-                  onClick={() => void deleteTask(selected.id)}
+                  onClick={() => setConfirmDelete(selected)}
                 >
                   <Icon name="trash" size={13} />
                 </button>
@@ -222,11 +290,25 @@ export function TasksView({ notify, approvals, decideApproval, startChatWithProm
           ) : (
             <div className="stack">
               <div className="row" style={{ flexWrap: 'wrap', gap: 8 }}>
-                <Badge tone={tone(selected.status)}>{selected.status}</Badge>
+                <Badge tone={tone(selected.status)}>{humanizeStatus(selected.status)}</Badge>
                 <Badge tone="violet">{selected.mode}</Badge>
                 <span className="hint">{formatTime(selected.updatedAt)}</span>
               </div>
-              {selected.error && <div className="banner">{selected.error}</div>}
+              {selected.error && (
+                <div className="banner error" role="alert">
+                  <Icon name="alert" size={14} />
+                  <span className="grow">{selected.error}</span>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    style={{ width: 24, height: 24 }}
+                    aria-label="Copy error"
+                    onClick={() => void copyText(selected.error!)}
+                  >
+                    <Icon name="copy" size={12} />
+                  </button>
+                </div>
+              )}
               {selectedApprovals.map((item) => (
                 <div key={item.id} className="approval-card">
                   <div className="row between" style={{ gap: 8 }}>
@@ -239,12 +321,14 @@ export function TasksView({ notify, approvals, decideApproval, startChatWithProm
                   </pre>
                   <div className="row end" style={{ gap: 6 }}>
                     <button
+                      type="button"
                       className="btn small"
                       onClick={() => void decideApproval(item.id, 'deny')}
                     >
                       Deny
                     </button>
                     <button
+                      type="button"
                       className="btn primary small"
                       onClick={() => void decideApproval(item.id, 'approve')}
                     >
@@ -255,39 +339,69 @@ export function TasksView({ notify, approvals, decideApproval, startChatWithProm
               ))}
               <div className="timeline connected">
                 {steps.length === 0 && <div className="hint">No steps recorded for this task.</div>}
-                {steps.map((step) => (
-                  <div className="tl-item" key={step.id}>
-                    <div
-                      className={`tl-dot ${
-                        step.status === 'completed'
-                          ? 'ok'
-                          : step.status === 'failed'
-                            ? 'fail'
-                            : 'run'
-                      }`}
-                    >
-                      {step.status === 'completed' ? (
-                        <Icon name="check" size={11} />
-                      ) : (
-                        <Icon name="play" size={10} />
-                      )}
-                    </div>
-                    <div>
-                      <div className="tl-title">
-                        {step.index + 1}. {step.title}
+                {steps.map((step) => {
+                  const detail = step.error ?? step.output ?? step.status;
+                  return (
+                    <div className="tl-item" key={step.id}>
+                      <div
+                        className={`tl-dot ${
+                          step.status === 'completed'
+                            ? 'ok'
+                            : step.status === 'failed'
+                              ? 'fail'
+                              : 'run'
+                        }`}
+                      >
+                        {step.status === 'completed' ? (
+                          <Icon name="check" size={11} />
+                        ) : step.status === 'failed' ? (
+                          <Icon name="x" size={11} />
+                        ) : (
+                          <Icon name="play" size={10} />
+                        )}
                       </div>
-                      <div className="tl-body">
-                        {step.tool && <span className="chip mono">{step.tool}</span>}{' '}
-                        {step.error ?? step.output ?? step.status}
+                      <div className="grow" style={{ minWidth: 0 }}>
+                        <div className="row between" style={{ gap: 6 }}>
+                          <div className="tl-title">
+                            {step.index + 1}. {step.title}
+                          </div>
+                          {(step.error || step.output) && (
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              style={{ width: 22, height: 22 }}
+                              aria-label={`Copy step ${step.index + 1} output`}
+                              title="Copy output"
+                              onClick={() => void copyText(detail)}
+                            >
+                              <Icon name="copy" size={11} />
+                            </button>
+                          )}
+                        </div>
+                        <div className="tl-body">
+                          {step.tool && <span className="chip mono">{step.tool}</span>} {detail}
+                        </div>
                       </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           )}
         </Panel>
       </div>
+
+      {confirmDelete && (
+        <ConfirmModal
+          title="Delete task?"
+          message={`Remove “${confirmDelete.objective}” and its execution timeline? This cannot be undone.`}
+          confirmLabel="Delete"
+          danger
+          busy={deleting}
+          onConfirm={deleteTaskConfirmed}
+          onClose={() => setConfirmDelete(null)}
+        />
+      )}
     </div>
   );
 }

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { api } from '../api';
 import type { ProviderKindRow } from '../types';
 import type { ViewProps } from '../App';
-import { Badge, Empty, Field, Modal, Panel, Toggle } from '../components/ui';
+import { Badge, ConfirmModal, Empty, Field, Modal, Panel, Toggle } from '../components/ui';
 import { Icon } from '../icons';
 import { THEME_CONCEPTS } from '../theme';
 import { useVoicePlayback, voicePlayer } from '../voice/player';
@@ -27,17 +27,22 @@ export function SettingsView({
   const [kinds, setKinds] = useState<ProviderKindRow[]>([]);
   const [adding, setAdding] = useState(false);
   const [form, setForm] = useState({ kind: 'openrouter', name: '', apiKey: '', baseUrl: '' });
+  const [confirmRemoveProvider, setConfirmRemoveProvider] = useState<{ id: string; name: string } | null>(null);
+  const [removingProvider, setRemovingProvider] = useState(false);
   const [busy, setBusy] = useState(false);
   const [checking, setChecking] = useState(false);
   const [update, setUpdate] = useState<{ version: string; notes?: string } | null>(null);
   const [caps, setCaps] = useState<VoiceCapabilities | null>(null);
   const [localTts, setLocalTts] = useState<{ available: boolean; engine: string | null; detail: string } | null>(null);
+  const [openaiVoiceKey, setOpenaiVoiceKey] = useState(false);
   const [mics, setMics] = useState<MediaDeviceInfo[]>([]);
   const [micTest, setMicTest] = useState<'idle' | 'recording' | 'ok'>('idle');
   const [micLevel, setMicLevel] = useState(0);
   const [localModels, setLocalModels] = useState<{ available: boolean; detail: string; modelsDir: string } | null>(null);
   const [dailyBudget, setDailyBudget] = useState(String(boot.settings.dailyBudgetUsd));
+  const [budgetError, setBudgetError] = useState<string | null>(null);
   const [maxContext, setMaxContext] = useState(String(boot.settings.maxContextTokens));
+  const [contextError, setContextError] = useState<string | null>(null);
   const [localSttBinary, setLocalSttBinary] = useState(boot.settings.voice.localSttBinary ?? '');
   const [section, setSection] = useState<
     'general' | 'appearance' | 'providers' | 'routing' | 'voice' | 'memory' | 'automation' | 'privacy' | 'about'
@@ -64,9 +69,15 @@ export function SettingsView({
       .then((data) => setLocalModels({ ...data.local, modelsDir: data.modelsDir }))
       .catch(() => setLocalModels(null));
     void api
-      .get<{ localTts?: { available: boolean; engine: string | null; detail: string } }>('/voice/status')
-      .then((data) => setLocalTts(data.localTts ?? null))
-      .catch(() => setLocalTts(null));
+      .get<{ localTts?: { available: boolean; engine: string | null; detail: string }; openaiKey?: boolean }>('/voice/status')
+      .then((data) => {
+        setLocalTts(data.localTts ?? null);
+        setOpenaiVoiceKey(Boolean(data.openaiKey));
+      })
+      .catch(() => {
+        setLocalTts(null);
+        setOpenaiVoiceKey(false);
+      });
   }, []);
 
   const requestMic = async () => {
@@ -162,13 +173,18 @@ export function SettingsView({
     }
   };
 
-  const removeProvider = async (id: string) => {
+  const removeProviderConfirmed = async () => {
+    if (!confirmRemoveProvider) return;
+    setRemovingProvider(true);
     try {
-      await api.delete(`/providers/${id}`);
+      await api.delete(`/providers/${confirmRemoveProvider.id}`);
+      setConfirmRemoveProvider(null);
       await refresh();
       notify('Provider removed and its key deleted');
     } catch (error) {
       notify((error as Error).message, 'error');
+    } finally {
+      setRemovingProvider(false);
     }
   };
 
@@ -306,7 +322,7 @@ export function SettingsView({
           }
         >
           <div className="stack" style={{ gap: 14 }}>
-            <div className="stat-strip" style={{ gridTemplateColumns: 'repeat(3, minmax(0, 1fr))' }}>
+            <div className="stat-strip cols-3">
               <div className="stat-strip-item" style={{ cursor: 'default' }}>
                 <span className="stat-strip-label">Stored memories</span>
                 <span className="stat-strip-value">{boot.snapshot.memories}</span>
@@ -444,8 +460,18 @@ export function SettingsView({
       >
         <div className="grid cols-3" style={{ gap: 12 }}>
           {THEME_CONCEPTS.map((concept) => {
-            const bg = concept.id === 'copper' ? '#0c0b09' : '#0b0c10';
-            const rail = concept.id === 'copper' ? '#14120e' : '#11141c';
+            const bg =
+              themeMode === 'light'
+                ? '#f8f9fb'
+                : concept.id === 'copper'
+                  ? '#0c0b09'
+                  : '#0b0c10';
+            const rail =
+              themeMode === 'light'
+                ? '#eef0f4'
+                : concept.id === 'copper'
+                  ? '#14120e'
+                  : '#11141c';
             return (
               <button
                 key={concept.id}
@@ -482,39 +508,48 @@ export function SettingsView({
         title="AI providers"
         subtitle="Keys are written to the OS credential vault, never to SQLite"
         actions={
-          <button className="btn primary small" onClick={() => setAdding(true)}>
+          <button type="button" className="btn primary small" onClick={() => setAdding(true)}>
             <Icon name="plus" size={14} /> Add provider
           </button>
         }
         tight
       >
         {boot.providers.length === 0 ? (
-          <Empty title="No providers configured" icon="sparkles">
+          <Empty
+            title="No providers configured"
+            icon="sparkles"
+            action={
+              <button type="button" className="btn small" onClick={() => setAdding(true)}>
+                <Icon name="plus" size={13} /> Add first provider
+              </button>
+            }
+          >
             Add OpenRouter, OpenAI, Anthropic, Gemini, Groq, NVIDIA NIM or any OpenAI-compatible
             endpoint.
           </Empty>
         ) : (
           <div className="list">
             {boot.providers.map((provider) => (
-              <div className="list-row" key={provider.id}>
-                <div className="grow">
+              <div className="list-row" key={provider.id} style={{ flexWrap: 'wrap' }}>
+                <div className="grow" style={{ minWidth: 160 }}>
                   <div className="list-title">{provider.name}</div>
-                  <div className="list-meta mono">{provider.baseUrl}</div>
+                  <div className="list-meta mono truncate">{provider.baseUrl}</div>
                 </div>
                 <Badge tone="cyan">{provider.kind}</Badge>
                 <Badge tone={provider.models.length ? 'green' : 'amber'}>
                   {provider.models.length} model{provider.models.length === 1 ? '' : 's'}
                 </Badge>
-                <button className="btn small" onClick={() => void testProvider(provider.id)}>
+                <button type="button" className="btn small" onClick={() => void testProvider(provider.id)}>
                   Test
                 </button>
-                <button className="btn small" onClick={() => void discover(provider.id)}>
+                <button type="button" className="btn small" onClick={() => void discover(provider.id)}>
                   Discover
                 </button>
                 <button
+                  type="button"
                   className="icon-btn"
-                  aria-label="Remove provider"
-                  onClick={() => void removeProvider(provider.id)}
+                  aria-label={`Remove ${provider.name}`}
+                  onClick={() => setConfirmRemoveProvider({ id: provider.id, name: provider.name })}
                 >
                   <Icon name="trash" size={13} />
                 </button>
@@ -558,33 +593,51 @@ export function SettingsView({
               </select>
             </Field>
             <div className="grid cols-2">
-              <Field label="Daily budget (USD)" hint="Saved when you leave the field.">
+              <Field label="Daily budget (USD)" hint="Saved when you leave the field." error={budgetError}>
                 <input
                   className="input"
                   type="number"
                   min={0}
                   step={0.5}
+                  aria-invalid={Boolean(budgetError)}
                   value={dailyBudget}
-                  onChange={(event) => setDailyBudget(event.target.value)}
+                  onChange={(event) => {
+                    setDailyBudget(event.target.value);
+                    if (budgetError) setBudgetError(null);
+                  }}
                   onBlur={() => {
                     const parsed = Number(dailyBudget);
-                    if (!Number.isNaN(parsed) && parsed !== boot.settings.dailyBudgetUsd) {
+                    if (Number.isNaN(parsed) || parsed < 0) {
+                      setBudgetError('Enter a non-negative number (e.g. 0 or 5.00).');
+                      return;
+                    }
+                    setBudgetError(null);
+                    if (parsed !== boot.settings.dailyBudgetUsd) {
                       void saveSettings({ dailyBudgetUsd: parsed });
                     }
                   }}
                 />
               </Field>
-              <Field label="Max context tokens" hint="Saved when you leave the field.">
+              <Field label="Max context tokens" hint="Minimum 2,000. Saved when you leave the field." error={contextError}>
                 <input
                   className="input"
                   type="number"
                   min={2000}
                   step={1000}
+                  aria-invalid={Boolean(contextError)}
                   value={maxContext}
-                  onChange={(event) => setMaxContext(event.target.value)}
+                  onChange={(event) => {
+                    setMaxContext(event.target.value);
+                    if (contextError) setContextError(null);
+                  }}
                   onBlur={() => {
                     const parsed = Number(maxContext);
-                    if (!Number.isNaN(parsed) && parsed >= 2000 && parsed !== boot.settings.maxContextTokens) {
+                    if (Number.isNaN(parsed) || parsed < 2000) {
+                      setContextError('Must be at least 2,000 tokens.');
+                      return;
+                    }
+                    setContextError(null);
+                    if (parsed !== boot.settings.maxContextTokens) {
                       void saveSettings({ maxContextTokens: parsed });
                     }
                   }}
@@ -696,9 +749,17 @@ export function SettingsView({
                     voice: { ...boot.settings.voice, ttsVoice: event.target.value || null },
                   })
                 }
-                disabled={!caps?.synthesis}
+                disabled={!caps?.synthesis && !localTts?.available && !openaiVoiceKey}
               >
-                <option value="">System default</option>
+                <option value="">
+                  {caps?.synthesis
+                    ? 'System default'
+                    : localTts?.available
+                      ? `Local default (${localTts.engine})`
+                      : openaiVoiceKey
+                        ? 'OpenAI default (alloy)'
+                        : 'No voices detected'}
+                </option>
                 {(caps?.voices ?? []).map((voice) => (
                   <option key={voice.voiceURI} value={voice.voiceURI}>
                     {voice.name} · {voice.localService ? 'offline' : 'online'} · {voice.lang}
@@ -923,10 +984,18 @@ export function SettingsView({
           subtitle="Catalog models are seeded automatically; discovery refreshes them"
           onClose={() => setAdding(false)}
         >
-          <div className="stack">
+          <form
+            className="stack"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (selectedKind?.requiresKey && !form.apiKey.trim()) return;
+              void addProvider();
+            }}
+          >
             <Field label="Provider">
               <select
                 className="select"
+                data-autofocus
                 value={form.kind}
                 onChange={(event) => setForm({ ...form, kind: event.target.value })}
               >
@@ -947,10 +1016,17 @@ export function SettingsView({
             <Field
               label="API key"
               hint={selectedKind?.requiresKey ? 'Required for this provider.' : 'Optional for local endpoints.'}
+              error={
+                selectedKind?.requiresKey && form.apiKey.length > 0 && !form.apiKey.trim()
+                  ? 'API key cannot be blank.'
+                  : null
+              }
             >
               <input
                 className="input"
                 type="password"
+                autoComplete="off"
+                aria-invalid={Boolean(selectedKind?.requiresKey && form.apiKey.length > 0 && !form.apiKey.trim())}
                 value={form.apiKey}
                 onChange={(event) => setForm({ ...form, apiKey: event.target.value })}
               />
@@ -966,15 +1042,31 @@ export function SettingsView({
               />
             </Field>
             <div className="row end">
-              <button className="btn" onClick={() => setAdding(false)}>
+              <button type="button" className="btn" onClick={() => setAdding(false)}>
                 Cancel
               </button>
-              <button className="btn primary" disabled={busy} onClick={() => void addProvider()}>
+              <button
+                type="submit"
+                className="btn primary"
+                disabled={busy || Boolean(selectedKind?.requiresKey && !form.apiKey.trim())}
+              >
                 {busy ? 'Saving…' : 'Add provider'}
               </button>
             </div>
-          </div>
+          </form>
         </Modal>
+      )}
+
+      {confirmRemoveProvider && (
+        <ConfirmModal
+          title="Remove AI provider?"
+          message={`Remove “${confirmRemoveProvider.name}” and delete its stored API key from the credential vault?`}
+          confirmLabel="Remove"
+          danger
+          busy={removingProvider}
+          onConfirm={removeProviderConfirmed}
+          onClose={() => setConfirmRemoveProvider(null)}
+        />
       )}
     </div>
   );

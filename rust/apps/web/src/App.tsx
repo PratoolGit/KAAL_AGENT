@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, hasToken } from './api';
 import type { ActivityRow, ApprovalRow, Bootstrap, NavKey } from './types';
 import { Icon } from './icons';
-import { Badge, ErrorBoundary, Spinner, formatTime, riskTone } from './components/ui';
+import { Badge, ErrorBoundary, Spinner, formatTime, riskTone, useFocusTrap } from './components/ui';
 import { Wizard } from './components/Wizard';
 import { CommandPalette, type CommandItem } from './components/CommandPalette';
 import {
@@ -103,6 +103,13 @@ export default function App() {
   const [themeConcept, setThemeConceptState] = useState<ThemeConcept>(loadThemeConcept);
   const [themeMode, setThemeModeState] = useState<ThemeMode>(loadThemeMode);
   const autoOpenedWizard = useRef(false);
+  const drawerRef = useRef<HTMLElement | null>(null);
+  useFocusTrap(drawerOpen, drawerRef);
+
+  useEffect(() => {
+    const entry = NAV.find((item) => item.key === view);
+    document.title = entry ? `${entry.title} — KAAL` : 'KAAL — Personal AI Workstation';
+  }, [view]);
 
   const toggleSidebar = useCallback(() => {
     setSidebarCollapsed((cur) => {
@@ -238,11 +245,15 @@ export default function App() {
         setMobileNavOpen(false);
       } else if (event.key === 'Escape' && drawerOpen) {
         setDrawerOpen(false);
+      } else if (event.key === 'Escape' && mobileNavOpen) {
+        setMobileNavOpen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [drawerOpen, toggleSidebar]);
+  }, [drawerOpen, mobileNavOpen, toggleSidebar]);
+
+  const openWizard = useCallback(() => setWizard(true), []);
 
   const navigate = useCallback((key: NavKey) => {
     setView(key);
@@ -333,6 +344,49 @@ export default function App() {
     return [...actions, ...navCmds];
   }, [approvals.length, navigate, setThemeConcept, setThemeMode, startChatWithPrompt, themeMode]);
 
+  const viewProps = useMemo<ViewProps | null>(() => {
+    if (!boot) return null;
+    return {
+      boot,
+      refresh,
+      notify,
+      navigate,
+      openConversation,
+      startChatWithPrompt,
+      openWizard,
+      themeConcept,
+      setThemeConcept,
+      themeMode,
+      setThemeMode,
+      approvals,
+      decideApproval,
+      initialConversationId,
+      initialChatPrompt,
+      initialChatMode,
+      initialAutoSend,
+      clearChatIntent,
+    };
+  }, [
+    approvals,
+    boot,
+    clearChatIntent,
+    decideApproval,
+    initialAutoSend,
+    initialChatMode,
+    initialChatPrompt,
+    initialConversationId,
+    navigate,
+    notify,
+    openConversation,
+    openWizard,
+    refresh,
+    setThemeConcept,
+    setThemeMode,
+    startChatWithPrompt,
+    themeConcept,
+    themeMode,
+  ]);
+
   if (!hasToken()) {
     return (
       <div className="overlay">
@@ -360,7 +414,7 @@ export default function App() {
     );
   }
 
-  if (!boot) {
+  if (!boot || !viewProps) {
     return (
       <div className="overlay">
         <div className="modal">
@@ -382,29 +436,12 @@ export default function App() {
   const activeModel =
     boot.settings.defaultModel ?? boot.models.find((model) => model.enabled)?.id ?? 'auto';
   const providerCount = boot.providers.length;
-  const viewProps: ViewProps = {
-    boot,
-    refresh,
-    notify,
-    navigate,
-    openConversation,
-    startChatWithPrompt,
-    openWizard: () => setWizard(true),
-    themeConcept,
-    setThemeConcept,
-    themeMode,
-    setThemeMode,
-    approvals,
-    decideApproval,
-    initialConversationId,
-    initialChatPrompt,
-    initialChatMode,
-    initialAutoSend,
-    clearChatIntent,
-  };
 
   return (
     <div className={`app ${sidebarCollapsed ? 'sidebar-collapsed' : ''}`}>
+      <a href="#main-content" className="visually-hidden skip-link">
+        Skip to main content
+      </a>
       {mobileNavOpen && (
         <div className="sidebar-backdrop" onClick={() => setMobileNavOpen(false)} role="presentation" />
       )}
@@ -504,7 +541,7 @@ export default function App() {
         </div>
       </aside>
 
-      <main className="main">
+      <main id="main-content" tabIndex={-1} className="main">
         <header className="topbar">
           <div className="topbar-crumb">
             <button
@@ -623,6 +660,8 @@ export default function App() {
       {drawerOpen && (
         <div className="drawer-overlay" onClick={() => setDrawerOpen(false)} role="presentation">
           <aside
+            ref={drawerRef}
+            tabIndex={-1}
             className="drawer"
             onClick={(event) => event.stopPropagation()}
             role="dialog"
@@ -636,7 +675,9 @@ export default function App() {
                 <div className="panel-sub">{approvals.length} awaiting your decision</div>
               </div>
               <button
+                type="button"
                 className="icon-btn"
+                data-autofocus
                 onClick={() => setDrawerOpen(false)}
                 aria-label="Close notifications"
               >
@@ -663,12 +704,14 @@ export default function App() {
                       </pre>
                       <div className="row end" style={{ gap: 6 }}>
                         <button
+                          type="button"
                           className="btn small"
                           onClick={() => void decideApproval(item.id, 'deny')}
                         >
                           Deny
                         </button>
                         <button
+                          type="button"
                           className="btn primary small"
                           onClick={() => void decideApproval(item.id, 'approve')}
                         >
@@ -702,6 +745,28 @@ export default function App() {
                   ))
                 )}
               </div>
+            </div>
+            <div className="drawer-foot">
+              <button
+                type="button"
+                className="btn small ghost"
+                onClick={() => {
+                  setDrawerOpen(false);
+                  navigate('tasks');
+                }}
+              >
+                <Icon name="tasks" size={13} /> Open Tasks
+              </button>
+              <button
+                type="button"
+                className="btn small ghost"
+                onClick={() => {
+                  setDrawerOpen(false);
+                  navigate('activity');
+                }}
+              >
+                <Icon name="activity" size={13} /> Full Activity
+              </button>
             </div>
           </aside>
         </div>

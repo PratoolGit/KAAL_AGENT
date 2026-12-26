@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
 import type { ActivityRow, AutomationRow, Conversation, IntegrationRow, TaskRow } from '../types';
 import type { ViewProps } from '../App';
@@ -62,6 +62,7 @@ export function HomeView({
   const [loading, setLoading] = useState(true);
   const [command, setCommand] = useState('');
   const [mode, setMode] = useState<'ask' | 'plan' | 'execute' | 'autonomous'>(boot.settings.agentMode);
+  const commandInputRef = useRef<HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
     let done = 0;
@@ -155,6 +156,7 @@ export function HomeView({
         {/* Central Raycast × Perplexity Command Input */}
         <div className="home-command-box">
           <textarea
+            ref={commandInputRef}
             className="home-command-input"
             value={command}
             onChange={(event) => setCommand(event.target.value)}
@@ -220,6 +222,7 @@ export function HomeView({
                 if (item.text.endsWith(' ')) {
                   setCommand(item.text);
                   setMode(item.mode);
+                  window.setTimeout(() => commandInputRef.current?.focus(), 0);
                 } else {
                   startChatWithPrompt(item.text, { autoSend: true, mode: item.mode });
                 }

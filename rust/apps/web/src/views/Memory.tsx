@@ -2,19 +2,41 @@ import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api';
 import type { MemoryRow } from '../types';
 import type { ViewProps } from '../App';
-import { Badge, Empty, Modal, Panel, SearchInput, formatTime } from '../components/ui';
+import {
+  Badge,
+  ConfirmModal,
+  Empty,
+  Field,
+  Modal,
+  Panel,
+  SearchInput,
+  SkeletonRows,
+  formatTime,
+} from '../components/ui';
 import { Icon } from '../icons';
 
 const KINDS = ['working', 'episodic', 'semantic', 'preference', 'procedural'];
 
-export function MemoryView({ notify }: ViewProps) {
+function parseTags(raw: string): string[] {
+  return raw
+    .split(',')
+    .map((tag) => tag.trim())
+    .filter((tag) => tag.length > 0);
+}
+
+export function MemoryView({ notify, refresh }: ViewProps) {
   const [memories, setMemories] = useState<MemoryRow[]>([]);
   const [counts, setCounts] = useState<{ kind: string; count: number }[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [query, setQuery] = useState('');
   const [kind, setKind] = useState('all');
   const [adding, setAdding] = useState(false);
-  const [draft, setDraft] = useState({ content: '', kind: 'semantic', importance: 0.6 });
-  const [editing, setEditing] = useState<MemoryRow | null>(null);
+  const [draft, setDraft] = useState({ content: '', kind: 'semantic', importance: 0.6, tagsText: '' });
+  const [editing, setEditing] = useState<(MemoryRow & { tagsText: string }) | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState<MemoryRow | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   const load = useCallback(async () => {
     const params = new URLSearchParams({ limit: '200' });
@@ -24,46 +46,71 @@ export function MemoryView({ notify }: ViewProps) {
     );
     setMemories(data.memories);
     setCounts(data.counts);
+    setLoadError(null);
   }, [query]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      void load().catch((error: Error) => notify(error.message, 'error'));
+      void load()
+        .catch((error: Error) => {
+          setLoadError(error.message);
+          notify(error.message, 'error');
+        })
+        .finally(() => setLoading(false));
     }, 180);
     return () => window.clearTimeout(timer);
   }, [load, notify]);
 
   const visible = kind === 'all' ? memories : memories.filter((item) => item.kind === kind);
+  const currentContent = editing ? editing.content : draft.content;
+  const contentInvalid = currentContent.trim().length === 0;
 
   const save = async () => {
+    if (contentInvalid) return;
+    setSaving(true);
     try {
       if (editing) {
         await api.patch(`/memory/${editing.id}`, {
-          content: editing.content,
+          content: editing.content.trim(),
           importance: editing.importance,
           kind: editing.kind,
+          tags: parseTags(editing.tagsText),
         });
         notify('Memory updated');
       } else {
-        await api.post('/memory', draft);
+        await api.post('/memory', {
+          content: draft.content.trim(),
+          kind: draft.kind,
+          importance: draft.importance,
+          tags: parseTags(draft.tagsText),
+        });
         notify('Memory added');
       }
       setAdding(false);
       setEditing(null);
-      setDraft({ content: '', kind: 'semantic', importance: 0.6 });
+      setDraft({ content: '', kind: 'semantic', importance: 0.6, tagsText: '' });
       await load();
+      await refresh();
     } catch (error) {
       notify((error as Error).message, 'error');
+    } finally {
+      setSaving(false);
     }
   };
 
-  const remove = async (id: string) => {
+  const removeConfirmed = async () => {
+    if (!confirmDelete) return;
+    setDeleting(true);
     try {
-      await api.delete(`/memory/${id}`);
+      await api.delete(`/memory/${confirmDelete.id}`);
+      setConfirmDelete(null);
       await load();
+      await refresh();
       notify('Memory deleted');
     } catch (error) {
       notify((error as Error).message, 'error');
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -85,7 +132,24 @@ export function MemoryView({ notify }: ViewProps) {
 
   return (
     <div className="stack">
-      <div className="stat-strip" role="group" aria-label="Filter memories by kind">
+      {loadError && (
+        <div className="banner error" role="alert">
+          <Icon name="alert" size={15} />
+          <span className="grow">Could not load memories: {loadError}</span>
+          <button
+            type="button"
+            className="btn small"
+            onClick={() => {
+              setLoading(true);
+              void load().finally(() => setLoading(false));
+            }}
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
+      <div className="stat-strip cols-5" role="group" aria-label="Filter memories by kind">
         {KINDS.map((name) => (
           <button
             key={name}
@@ -105,16 +169,16 @@ export function MemoryView({ notify }: ViewProps) {
         subtitle="Stored in SQLite, searched with FTS5, editable at any time"
         actions={
           <div className="row">
-            <button className="btn small" onClick={() => void exportAll()}>
+            <button type="button" className="btn small" onClick={() => void exportAll()}>
               <Icon name="download" size={14} /> Export
             </button>
-            <button className="btn primary small" onClick={() => setAdding(true)}>
+            <button type="button" className="btn primary small" onClick={() => setAdding(true)}>
               <Icon name="plus" size={14} /> Add
             </button>
           </div>
         }
       >
-        <div className="row" style={{ marginBottom: 14, gap: 10 }}>
+        <div className="row" style={{ marginBottom: 14, gap: 10, flexWrap: 'wrap' }}>
           <SearchInput
             value={query}
             onChange={setQuery}
@@ -122,7 +186,13 @@ export function MemoryView({ notify }: ViewProps) {
             ariaLabel="Search memories"
             className="full"
           />
-          <select className="select" style={{ width: 160 }} value={kind} onChange={(event) => setKind(event.target.value)}>
+          <select
+            className="select"
+            style={{ width: 160 }}
+            aria-label="Filter by memory kind"
+            value={kind}
+            onChange={(event) => setKind(event.target.value)}
+          >
             <option value="all">All kinds</option>
             {KINDS.map((name) => (
               <option key={name} value={name}>
@@ -132,8 +202,27 @@ export function MemoryView({ notify }: ViewProps) {
           </select>
         </div>
 
-        {visible.length === 0 ? (
-          <Empty title="No memories match" icon="memory">
+        {loading ? (
+          <SkeletonRows count={4} />
+        ) : visible.length === 0 ? (
+          <Empty
+            title="No memories match"
+            icon="memory"
+            action={
+              (query || kind !== 'all') && (
+                <button
+                  type="button"
+                  className="btn small"
+                  onClick={() => {
+                    setQuery('');
+                    setKind('all');
+                  }}
+                >
+                  Clear filters
+                </button>
+              )
+            }
+          >
             KAAL extracts durable facts from conversations automatically. You can also add or edit
             memories by hand.
           </Empty>
@@ -151,13 +240,17 @@ export function MemoryView({ notify }: ViewProps) {
                         ? 'default'
                         : 'cyan';
               const pct = Math.round(memory.importance * 100);
+              const snippet = memory.content.slice(0, 32);
               return (
                 <div className="list-row" key={memory.id}>
                   <div className="grow">
                     <div style={{ fontSize: 13, lineHeight: 1.55, color: 'var(--text-strong)' }}>
                       {memory.content}
                     </div>
-                    <div className="list-meta" style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginTop: 4 }}>
+                    <div
+                      className="list-meta"
+                      style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginTop: 4 }}
+                    >
                       <span>{formatTime(memory.updatedAt)}</span>
                       <span className="meter-wrap" title={`Importance ${pct}%`}>
                         <span className="meter">
@@ -173,18 +266,20 @@ export function MemoryView({ notify }: ViewProps) {
                   <Badge tone={kindTone}>{memory.kind}</Badge>
                   <div className="row row-actions-hover" style={{ gap: 2 }}>
                     <button
+                      type="button"
                       className="icon-btn"
-                      aria-label="Edit memory"
+                      aria-label={`Edit memory: ${snippet}`}
                       title="Edit memory"
-                      onClick={() => setEditing(memory)}
+                      onClick={() => setEditing({ ...memory, tagsText: memory.tags.join(', ') })}
                     >
                       <Icon name="edit" size={13} />
                     </button>
                     <button
+                      type="button"
                       className="icon-btn"
-                      aria-label="Delete memory"
+                      aria-label={`Delete memory: ${snippet}`}
                       title="Delete memory"
-                      onClick={() => void remove(memory.id)}
+                      onClick={() => setConfirmDelete(memory)}
                     >
                       <Icon name="trash" size={13} />
                     </button>
@@ -205,11 +300,26 @@ export function MemoryView({ notify }: ViewProps) {
             setEditing(null);
           }}
         >
-          <div className="stack">
-            <label className="field">
-              <span>Content</span>
+          <form
+            className="stack"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void save();
+            }}
+          >
+            <Field
+              label="Content"
+              error={
+                currentContent.length > 0 && contentInvalid
+                  ? 'Memory content cannot be whitespace only.'
+                  : null
+              }
+            >
               <textarea
                 className="textarea"
+                data-autofocus
+                placeholder="e.g. Prefers concise TypeScript examples with strict typing"
+                aria-invalid={currentContent.length > 0 && contentInvalid}
                 value={editing ? editing.content : draft.content}
                 onChange={(event) =>
                   editing
@@ -217,10 +327,9 @@ export function MemoryView({ notify }: ViewProps) {
                     : setDraft({ ...draft, content: event.target.value })
                 }
               />
-            </label>
+            </Field>
             <div className="grid cols-2">
-              <label className="field">
-                <span>Kind</span>
+              <Field label="Kind">
                 <select
                   className="select"
                   value={editing ? editing.kind : draft.kind}
@@ -236,9 +345,8 @@ export function MemoryView({ notify }: ViewProps) {
                     </option>
                   ))}
                 </select>
-              </label>
-              <label className="field">
-                <span>Importance ({(editing ? editing.importance : draft.importance).toFixed(2)})</span>
+              </Field>
+              <Field label={`Importance (${(editing ? editing.importance : draft.importance).toFixed(2)})`}>
                 <input
                   className="slider"
                   type="range"
@@ -252,10 +360,23 @@ export function MemoryView({ notify }: ViewProps) {
                       : setDraft({ ...draft, importance: Number(event.target.value) })
                   }
                 />
-              </label>
+              </Field>
             </div>
+            <Field label="Tags (optional)" hint="Comma-separated labels for organization and search.">
+              <input
+                className="input"
+                placeholder="work, coding, preference"
+                value={editing ? editing.tagsText : draft.tagsText}
+                onChange={(event) =>
+                  editing
+                    ? setEditing({ ...editing, tagsText: event.target.value })
+                    : setDraft({ ...draft, tagsText: event.target.value })
+                }
+              />
+            </Field>
             <div className="row end">
               <button
+                type="button"
                 className="btn"
                 onClick={() => {
                   setAdding(false);
@@ -264,12 +385,24 @@ export function MemoryView({ notify }: ViewProps) {
               >
                 Cancel
               </button>
-              <button className="btn primary" onClick={() => void save()}>
-                Save
+              <button type="submit" className="btn primary" disabled={saving || contentInvalid}>
+                {saving ? 'Saving…' : 'Save'}
               </button>
             </div>
-          </div>
+          </form>
         </Modal>
+      )}
+
+      {confirmDelete && (
+        <ConfirmModal
+          title="Delete memory?"
+          message={`Permanently delete “${confirmDelete.content.slice(0, 80)}${confirmDelete.content.length > 80 ? '…' : ''}”?`}
+          confirmLabel="Delete"
+          danger
+          busy={deleting}
+          onConfirm={removeConfirmed}
+          onClose={() => setConfirmDelete(null)}
+        />
       )}
     </div>
   );

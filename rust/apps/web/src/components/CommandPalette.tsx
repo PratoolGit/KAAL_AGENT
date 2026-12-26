@@ -37,9 +37,14 @@ export function CommandPalette({
 
   useEffect(() => {
     if (!open) return;
+    const prev = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setQuery('');
     setSelected(0);
-    window.setTimeout(() => inputRef.current?.focus(), 0);
+    const t = window.setTimeout(() => inputRef.current?.focus(), 0);
+    return () => {
+      window.clearTimeout(t);
+      prev?.focus?.({ preventScroll: true });
+    };
   }, [open]);
 
   useEffect(() => {
