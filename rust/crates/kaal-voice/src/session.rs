@@ -47,6 +47,8 @@ pub struct VoiceSession {
     config: VoiceSessionConfig,
     vad: Vad,
     last_transcript: String,
+    muted: bool,
+    turn_id: u64,
 }
 
 impl VoiceSession {
@@ -56,6 +58,8 @@ impl VoiceSession {
             config,
             vad: Vad::new(vad_config),
             last_transcript: String::new(),
+            muted: false,
+            turn_id: 0,
         }
     }
 
@@ -71,8 +75,28 @@ impl VoiceSession {
         self.config = config;
     }
 
+    pub fn is_muted(&self) -> bool {
+        self.muted
+    }
+
+    /// Enable or disable microphone mute. Muting stops active capture and
+    /// suppresses listening activation and hands-free auto-resume.
+    pub fn set_muted(&mut self, muted: bool) -> VoiceAction {
+        self.muted = muted;
+        if muted && matches!(self.state, VoiceState::Listening | VoiceState::Transcribing) {
+            self.vad.reset();
+            self.state = VoiceState::Idle;
+            return VoiceAction::StopCapture;
+        }
+        VoiceAction::None
+    }
+
+    pub fn turn_id(&self) -> u64 {
+        self.turn_id
+    }
+
     pub fn start_listening(&mut self) -> VoiceAction {
-        if matches!(self.state, VoiceState::Speaking | VoiceState::Thinking) {
+        if self.muted || matches!(self.state, VoiceState::Speaking | VoiceState::Thinking) {
             return VoiceAction::None;
         }
         self.vad.reset();
@@ -94,9 +118,14 @@ impl VoiceSession {
 
     /// Feed one audio frame's RMS level. Returns capture actions driven by VAD.
     pub fn on_audio_level(&mut self, level: f32) -> VoiceAction {
+        if self.muted {
+            return VoiceAction::None;
+        }
         if self.state != VoiceState::Listening {
-            // Barge-in: loud speech while KAAL is talking interrupts playback.
+            // Barge-in: loud speech while KAAL is talking interrupts playback
+            // and invalidates the active turn.
             if self.state == VoiceState::Speaking && self.config.barge_in && level >= 0.05 {
+                self.turn_id = self.turn_id.wrapping_add(1);
                 self.state = VoiceState::Listening;
                 self.vad.reset();
                 return VoiceAction::StartCapture;
@@ -129,6 +158,7 @@ impl VoiceSession {
         };
         match command {
             Some(command) if !command.is_empty() => {
+                self.turn_id = self.turn_id.wrapping_add(1);
                 self.last_transcript = command.clone();
                 self.state = VoiceState::Thinking;
                 Some(command)
@@ -144,9 +174,18 @@ impl VoiceSession {
         self.state = VoiceState::Speaking;
     }
 
+    /// Start playback only if `turn_id` still matches the active turn.
+    pub fn on_response_started_for_turn(&mut self, turn_id: u64) -> bool {
+        if turn_id != self.turn_id {
+            return false;
+        }
+        self.state = VoiceState::Speaking;
+        true
+    }
+
     pub fn on_speech_finished(&mut self) -> VoiceAction {
         self.vad.reset();
-        if self.config.hands_free {
+        if self.config.hands_free && !self.muted {
             self.state = VoiceState::Listening;
             VoiceAction::ResumeListening
         } else {
@@ -155,7 +194,16 @@ impl VoiceSession {
         }
     }
 
+    /// Finish playback only if `turn_id` still matches the active turn.
+    pub fn on_speech_finished_for_turn(&mut self, turn_id: u64) -> VoiceAction {
+        if turn_id != self.turn_id {
+            return VoiceAction::None;
+        }
+        self.on_speech_finished()
+    }
+
     pub fn interrupt(&mut self) -> VoiceAction {
+        self.turn_id = self.turn_id.wrapping_add(1);
         self.state = VoiceState::Interrupted;
         VoiceAction::StopCapture
     }
@@ -257,5 +305,118 @@ mod tests {
         let mut session = session(false);
         session.fail("microphone unavailable");
         assert_eq!(session.state_label(), "error");
+    }
+
+    #[test]
+    fn barge_in_invalidates_obsolete_turn_and_allows_steering() {
+        let mut session = session(false);
+        session.start_listening();
+        assert_eq!(
+            session.on_transcript("draft a report").as_deref(),
+            Some("draft a report")
+        );
+        let turn_1 = session.turn_id();
+        assert!(session.on_response_started_for_turn(turn_1));
+        assert_eq!(session.state(), &VoiceState::Speaking);
+
+        // User interrupts mid-sentence.
+        assert_eq!(session.on_audio_level(0.2), VoiceAction::StartCapture);
+        assert_eq!(session.state(), &VoiceState::Listening);
+        assert_ne!(session.turn_id(), turn_1);
+
+        // Late completion from the obsolete turn must not clobber Listening.
+        assert_eq!(
+            session.on_speech_finished_for_turn(turn_1),
+            VoiceAction::None
+        );
+        assert_eq!(session.state(), &VoiceState::Listening);
+
+        // Steering utterance starts a new turn.
+        assert_eq!(
+            session.on_transcript("keep it to three bullets").as_deref(),
+            Some("keep it to three bullets")
+        );
+        let turn_2 = session.turn_id();
+        assert_ne!(turn_2, turn_1);
+        assert!(!session.on_response_started_for_turn(turn_1));
+        assert_eq!(session.state(), &VoiceState::Thinking);
+        assert!(session.on_response_started_for_turn(turn_2));
+        assert_eq!(session.state(), &VoiceState::Speaking);
+        assert_eq!(
+            session.on_speech_finished_for_turn(turn_2),
+            VoiceAction::None
+        );
+        assert_eq!(session.state(), &VoiceState::Idle);
+    }
+
+    #[test]
+    fn barge_in_respects_config_and_threshold() {
+        let mut disabled = VoiceSession::new(
+            VoiceSessionConfig {
+                barge_in: false,
+                ..Default::default()
+            },
+            VadConfig::default(),
+        );
+        disabled.on_response_started();
+        assert_eq!(disabled.on_audio_level(0.5), VoiceAction::None);
+        assert_eq!(disabled.state(), &VoiceState::Speaking);
+
+        let mut enabled = session(false);
+        enabled.on_response_started();
+        assert_eq!(enabled.on_audio_level(0.049), VoiceAction::None);
+        assert_eq!(enabled.state(), &VoiceState::Speaking);
+    }
+
+    #[test]
+    fn mute_suppresses_activation_barge_in_and_hands_free_resume() {
+        let mut session = session(true);
+        assert_eq!(session.set_muted(true), VoiceAction::None);
+        assert!(session.is_muted());
+        assert_eq!(session.start_listening(), VoiceAction::None);
+        assert_eq!(session.push_to_talk_pressed(), VoiceAction::None);
+        assert_eq!(session.state(), &VoiceState::Idle);
+
+        // Mute stops an active capture once unmuted and started.
+        assert_eq!(session.set_muted(false), VoiceAction::None);
+        assert_eq!(session.start_listening(), VoiceAction::StartCapture);
+        assert_eq!(session.set_muted(true), VoiceAction::StopCapture);
+        assert_eq!(session.state(), &VoiceState::Idle);
+
+        // While muted during playback, barge-in and hands-free auto-resume are suppressed.
+        session.on_response_started();
+        assert_eq!(session.on_audio_level(0.3), VoiceAction::None);
+        assert_eq!(session.state(), &VoiceState::Speaking);
+        assert_eq!(session.on_speech_finished(), VoiceAction::None);
+        assert_eq!(session.state(), &VoiceState::Idle);
+    }
+
+    #[test]
+    fn interrupt_stops_capture_and_invalidates_turn() {
+        let mut session = session(true);
+        session.start_listening();
+        assert!(session.on_transcript("kaal run checks").is_some());
+        let turn_id = session.turn_id();
+        assert_eq!(session.interrupt(), VoiceAction::StopCapture);
+        assert_eq!(session.state(), &VoiceState::Interrupted);
+        assert_eq!(session.state_label(), "interrupted");
+        assert_ne!(session.turn_id(), turn_id);
+        assert!(!session.on_response_started_for_turn(turn_id));
+        assert_eq!(session.state(), &VoiceState::Interrupted);
+    }
+
+    #[test]
+    fn start_listening_blocked_while_speaking_or_thinking() {
+        let mut session = session(false);
+        session.start_listening();
+        assert!(session.on_transcript("hello").is_some());
+        assert_eq!(session.state(), &VoiceState::Thinking);
+        assert_eq!(session.start_listening(), VoiceAction::None);
+        assert_eq!(session.state(), &VoiceState::Thinking);
+
+        session.on_response_started();
+        assert_eq!(session.start_listening(), VoiceAction::None);
+        assert_eq!(session.state(), &VoiceState::Speaking);
+        assert_eq!(session.push_to_talk_released(), VoiceAction::None);
     }
 }

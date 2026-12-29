@@ -15,6 +15,9 @@ use tokio::process::Command;
 
 use crate::providers::{AudioInput, SpeechToText, Transcript};
 
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
 /// Result of probing the machine for a usable local transcriber.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -173,6 +176,8 @@ impl LocalWhisper {
         if let Some(language) = &self.language {
             command.arg("-l").arg(language);
         }
+        #[cfg(windows)]
+        command.creation_flags(CREATE_NO_WINDOW);
         command.kill_on_drop(true);
         let child = command
             .stdin(std::process::Stdio::null())
