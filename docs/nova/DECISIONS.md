@@ -38,3 +38,10 @@
 - **Status:** Accepted
 - **Context:** `.github/workflows/rust-windows-build.yml` has **no `paths:` filter** and publishes/overwrites prerelease `v<version>-preview` on every push to `main` (including docs-only commits).
 - **Decision:** Treat every push to `main` as a preview release trigger. Defer adding a `paths:` filter until explicitly approved in a CI hygiene milestone.
+
+## ADR-007: Blood Gate 1 Conditional Go (Default-OFF Pure Leaf Crate Only)
+- **Date:** 2026-12-29
+- **Status:** Accepted (Gate 1 verified on Linux x86-64; Gate 2 not started; Windows ABI blocked)
+- **Context:** Empirical Gate 1 evaluation of `anomalyco/blood` `v0.0.26` (`blood 0.0.26 (#9278c48e, store vintage #33f2e756)`, MIT) on Linux x86-64 verified fast standalone/cdylib builds, `libc.so.6`-only linking, `BLOOD_CPU=x86-64` portability (`0` VEX ops), 6/6 FFI trap-class containment with thread isolation (8×2,000 rounds), and 16.3–212.1 ns/call FFI latency (full report in [BLOOD_ASSESSMENT.md](BLOOD_ASSESSMENT.md)). However, upstream `windows-bootstrap.md` is experimental on `0.x` and C ABI proofs have not been re-run on Windows since the store rewrite.
+- **Decision:** Approve **CONDITIONAL GO** for Gate 2 limited strictly to pure, stateless, caller-owned-buffer leaf components behind a **default-OFF** Cargo feature flag with mandatory pure-Rust fallback and differential tests. Every Rust FFI wrapper must check `blood_last_trap_code() != 0` immediately on the same thread after each call.
+- **Consequences:** No Blood code enters default builds until Gate 2 passes differential parity tests and Windows x86-64 ABI proof (`tools/verify/windows-abi/run_proof_windows.ps1`) executes on Windows hardware/CI.
