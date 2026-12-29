@@ -422,6 +422,23 @@ impl AppState {
                 headers: Default::default(),
             },
         };
+        let auth_header = if server.transport == kaal_core::McpTransport::Http {
+            match server.credential_key.as_deref() {
+                Some(key) => self
+                    .vault
+                    .get(key)?
+                    .filter(|secret| !secret.expose().trim().is_empty())
+                    .map(|secret| {
+                        kaal_security::SecretString::new(format!(
+                            "Bearer {}",
+                            secret.expose().trim()
+                        ))
+                    }),
+                None => None,
+            }
+        } else {
+            None
+        };
         let config = McpClientConfig {
             id: server.id.as_uuid().to_string(),
             name: server.name.clone(),
@@ -429,7 +446,7 @@ impl AppState {
             enabled: server.enabled,
             trusted: server.trusted,
         };
-        let client = McpClient::new(config, self.http.clone());
+        let client = McpClient::with_auth_header(config, self.http.clone(), auth_header);
         client.initialize().await?;
         let tools = client.list_tools().await?;
         for tool in &tools {

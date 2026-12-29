@@ -281,6 +281,8 @@ impl Tool for ShellExecTool {
         let mut cmd = {
             let mut cmd = tokio::process::Command::new("cmd");
             cmd.args(["/C", &command]);
+            // Never flash a console window from the GUI desktop shell.
+            cmd.creation_flags(0x0800_0000);
             cmd
         };
         #[cfg(not(windows))]
@@ -291,7 +293,8 @@ impl Tool for ShellExecTool {
         };
         cmd.current_dir(&cwd)
             .env("KAAL_SANDBOX", "1")
-            .stdin(std::process::Stdio::null());
+            .stdin(std::process::Stdio::null())
+            .kill_on_drop(true);
 
         let output = tokio::time::timeout(Duration::from_secs(timeout), cmd.output())
             .await
@@ -744,6 +747,25 @@ mod tests {
             .invoke(&ctx, &call("shell.exec", json!({"command": "rm -rf /"})))
             .await;
         assert!(matches!(blocked, Err(KaalError::Blocked(_))));
+    }
+
+    #[tokio::test]
+    async fn shell_times_out_cleanly() {
+        let (_dir, ctx) = ctx_with(Arc::new(StubHttp(""))).await;
+        #[cfg(windows)]
+        let command = "ping -n 6 127.0.0.1 >nul";
+        #[cfg(not(windows))]
+        let command = "sleep 5";
+        let result = ShellExecTool
+            .invoke(
+                &ctx,
+                &call(
+                    "shell.exec",
+                    json!({"command": command, "timeout_seconds": 1}),
+                ),
+            )
+            .await;
+        assert!(matches!(result, Err(KaalError::Timeout(1000))));
     }
 
     #[tokio::test]
