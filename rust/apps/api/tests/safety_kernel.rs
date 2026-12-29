@@ -140,16 +140,40 @@ async fn rejects_bad_host_and_cross_site_origin_while_allowing_loopback() {
         .unwrap();
     assert_eq!(userinfo_origin.status(), StatusCode::FORBIDDEN);
 
-    // DNS rebinding Host -> 403
-    let bad_host = h
+    // DNS rebinding Host and bracketed IPv6 bypass attempts -> 403
+    for host in [
+        "attacker.example:12345",
+        "[::1].evil.com",
+        "[::1]@evil.com",
+        "[::1]:80evil",
+        "[::1]:",
+        "::1.evil.com",
+    ] {
+        let resp = h
+            .client
+            .get(format!("{}/api/bootstrap", h.base))
+            .bearer_auth(&h.token)
+            .header("Host", host)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::FORBIDDEN,
+            "expected 403 for Host {host}"
+        );
+    }
+
+    // IPv6 Origin bypass -> 403
+    let bad_ipv6_origin = h
         .client
         .get(format!("{}/api/bootstrap", h.base))
         .bearer_auth(&h.token)
-        .header("Host", "attacker.example:12345")
+        .header("Origin", "http://[::1].evil.com")
         .send()
         .await
         .unwrap();
-    assert_eq!(bad_host.status(), StatusCode::FORBIDDEN);
+    assert_eq!(bad_ipv6_origin.status(), StatusCode::FORBIDDEN);
 
     // Valid loopback request without Origin -> 200
     let loopback = h
@@ -161,10 +185,28 @@ async fn rejects_bad_host_and_cross_site_origin_while_allowing_loopback() {
         .unwrap();
     assert_eq!(loopback.status(), StatusCode::OK);
 
-    // Valid localhost and Tauri Origins -> 200
+    // Valid bracketed and bare IPv6 Host headers -> 200
+    for host in ["[::1]:12345", "[::1]", "::1"] {
+        let resp = h
+            .client
+            .get(format!("{}/api/bootstrap", h.base))
+            .bearer_auth(&h.token)
+            .header("Host", host)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::OK,
+            "expected 200 for Host {host}"
+        );
+    }
+
+    // Valid localhost, IPv6, and Tauri Origins -> 200
     for origin in [
         "http://localhost:5173",
         "http://127.0.0.1:12345",
+        "http://[::1]:12345",
         "tauri://localhost",
         "http://tauri.localhost",
         "https://tauri.localhost",
@@ -447,4 +489,190 @@ async fn bootstrap_recovers_orphaned_tasks_without_touching_awaiting_approval() 
 
     let audit_log = FileAuditLog::new(&dir.path().join("audit")).unwrap();
     assert_eq!(audit_log.verify_chain().await.unwrap(), 2);
+}
+
+struct FailingTool;
+
+#[async_trait]
+impl Tool for FailingTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "test.fail".into(),
+            description: "always fails".into(),
+            input_schema: json!({"type": "object"}),
+            category: ToolCategory::System,
+            risk: RiskLevel::Medium,
+            requires_approval: true,
+            source: ToolSource::Builtin,
+        }
+    }
+
+    async fn invoke(&self, _ctx: &ToolContext, _call: &ToolCall) -> Result<ToolOutcome> {
+        Err(kaal_core::KaalError::Tool("boom".into()))
+    }
+}
+
+#[tokio::test]
+async fn explicit_deny_policy_cannot_be_bypassed_via_approval() {
+    let h = harness().await;
+    let calls = Arc::new(AtomicUsize::new(0));
+    h.state.tools.register(Arc::new(CountingTool {
+        name: "test.denied",
+        calls: Arc::clone(&calls),
+    }));
+
+    // Add explicit Deny rule for test.denied.
+    {
+        let mut policy = h.state.policy.write();
+        let mut rules = policy.rules().to_vec();
+        rules.push(kaal_core::PermissionRule::new(
+            PermissionCategory::AppLaunch,
+            "test.denied",
+            kaal_core::PermissionDecision::Deny,
+        ));
+        *policy = kaal_security::PermissionPolicy::new(rules, 1);
+    }
+
+    let mut task = Task::new("denied by policy", AgentMode::Execute);
+    task.status = TaskStatus::AwaitingApproval;
+    h.state.db.insert_task(&task).await.unwrap();
+    let mut step = TaskStep::new(task.id, 0, "denied op", "test.denied");
+    step.status = StepStatus::AwaitingApproval;
+    h.state.db.insert_step(&step).await.unwrap();
+
+    let approval = make_approval(Some(task.id), Some(step.id), "test.denied", json!({}));
+    h.state.db.insert_approval(&approval).await.unwrap();
+
+    let resp = h
+        .client
+        .post(format!("{}/api/approvals/{}", h.base, approval.id))
+        .bearer_auth(&h.token)
+        .json(&json!({"decision": "approve", "actionHash": approval.action_hash}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+    let updated_task = h.state.db.get_task(task.id).await.unwrap().unwrap();
+    assert_eq!(updated_task.status, TaskStatus::Failed);
+    let updated_steps = h.state.db.list_steps(task.id).await.unwrap();
+    assert_eq!(updated_steps[0].status, StepStatus::Failed);
+    assert!(h.state.db.pending_approvals().await.unwrap().is_empty());
+
+    let audit_log = FileAuditLog::new(&h.dir.path().join("audit")).unwrap();
+    let recent = audit_log.recent(10).await.unwrap();
+    assert!(recent.iter().any(|e| e.action == "approval.policy_denied"));
+    assert!(audit_log.verify_chain().await.unwrap() >= 1);
+}
+
+#[tokio::test]
+async fn destructive_shell_command_is_blocked_on_approval() {
+    let h = harness().await;
+
+    let mut task = Task::new("wipe disk", AgentMode::Execute);
+    task.status = TaskStatus::AwaitingApproval;
+    h.state.db.insert_task(&task).await.unwrap();
+    let mut step = TaskStep::new(task.id, 0, "rm", "shell.exec");
+    step.status = StepStatus::AwaitingApproval;
+    h.state.db.insert_step(&step).await.unwrap();
+
+    let args = json!({"command": "rm -rf /tmp/nonexistent-kaal-test-dir"});
+    let approval = ApprovalRequest {
+        id: ApprovalId::new(),
+        task_id: Some(task.id),
+        step_id: Some(step.id),
+        tool: "shell.exec".into(),
+        action_hash: kaal_security::action_hash("shell.exec", &args),
+        arguments: args,
+        category: PermissionCategory::Shell,
+        risk: RiskLevel::Critical,
+        summary: "run rm -rf".into(),
+        status: ApprovalStatus::Pending,
+        created_at: chrono::Utc::now(),
+        decided_at: None,
+    };
+    h.state.db.insert_approval(&approval).await.unwrap();
+
+    let resp = h
+        .client
+        .post(format!("{}/api/approvals/{}", h.base, approval.id))
+        .bearer_auth(&h.token)
+        .json(&json!({"decision": "approve", "actionHash": approval.action_hash}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+
+    let updated_task = h.state.db.get_task(task.id).await.unwrap().unwrap();
+    assert_eq!(updated_task.status, TaskStatus::Failed);
+    let updated_steps = h.state.db.list_steps(task.id).await.unwrap();
+    assert_eq!(updated_steps[0].status, StepStatus::Failed);
+    assert!(h.state.db.pending_approvals().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn failed_tool_execution_marks_step_and_task_failed() {
+    let h = harness().await;
+    h.state.tools.register(Arc::new(FailingTool));
+
+    let mut task = Task::new("failing op", AgentMode::Execute);
+    task.status = TaskStatus::AwaitingApproval;
+    h.state.db.insert_task(&task).await.unwrap();
+    let mut step = TaskStep::new(task.id, 0, "fail", "test.fail");
+    step.status = StepStatus::AwaitingApproval;
+    h.state.db.insert_step(&step).await.unwrap();
+
+    let approval = make_approval(Some(task.id), Some(step.id), "test.fail", json!({}));
+    h.state.db.insert_approval(&approval).await.unwrap();
+
+    let resp = h
+        .client
+        .post(format!("{}/api/approvals/{}", h.base, approval.id))
+        .bearer_auth(&h.token)
+        .json(&json!({"decision": "approve", "actionHash": approval.action_hash}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body: Value = resp.json().await.unwrap();
+    assert_eq!(body["status"], "approved");
+    assert_eq!(body["executed"], true);
+    assert_eq!(body["ok"], false);
+    assert!(body["error"].as_str().unwrap().contains("boom"));
+
+    let updated_task = h.state.db.get_task(task.id).await.unwrap().unwrap();
+    assert_eq!(updated_task.status, TaskStatus::Failed);
+    let updated_steps = h.state.db.list_steps(task.id).await.unwrap();
+    assert_eq!(updated_steps[0].status, StepStatus::Failed);
+}
+
+#[tokio::test]
+async fn approval_refuses_execution_for_already_terminal_task() {
+    let h = harness().await;
+    let calls = Arc::new(AtomicUsize::new(0));
+    h.state.tools.register(Arc::new(CountingTool {
+        name: "test.after_cancel",
+        calls: Arc::clone(&calls),
+    }));
+
+    let mut task = Task::new("cancelled before click", AgentMode::Execute);
+    task.status = TaskStatus::Cancelled;
+    task.completed_at = Some(chrono::Utc::now());
+    h.state.db.insert_task(&task).await.unwrap();
+
+    let approval = make_approval(Some(task.id), None, "test.after_cancel", json!({}));
+    h.state.db.insert_approval(&approval).await.unwrap();
+
+    let resp = h
+        .client
+        .post(format!("{}/api/approvals/{}", h.base, approval.id))
+        .bearer_auth(&h.token)
+        .json(&json!({"decision": "approve", "actionHash": approval.action_hash}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CONFLICT);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert!(h.state.db.pending_approvals().await.unwrap().is_empty());
 }

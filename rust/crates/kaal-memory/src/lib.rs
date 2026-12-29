@@ -228,7 +228,8 @@ impl MemoryStore {
             if message.role != Role::User {
                 continue;
             }
-            for sentence in split_sentences(&message.content) {
+            let redacted_message = redact_secrets(&message.content);
+            for sentence in split_sentences(&redacted_message) {
                 let trimmed = sentence.trim();
                 if trimmed.chars().count() < 8 || trimmed.chars().count() > 400 {
                     continue;
@@ -244,14 +245,13 @@ impl MemoryStore {
                 } else {
                     continue;
                 };
-                let redacted = redact_secrets(trimmed);
-                let hash = content_hash(&redacted);
+                let hash = content_hash(trimmed);
                 if candidates.iter().any(|c| content_hash(&c.content) == hash) {
                     continue;
                 }
                 candidates.push(MemoryCandidate {
                     kind,
-                    content: redacted,
+                    content: trimmed.to_string(),
                     importance,
                     confidence: 0.75,
                 });
@@ -556,5 +556,12 @@ mod tests {
         assert_eq!(candidates.len(), 1);
         assert!(!candidates[0].content.contains("supersecretpw"));
         assert!(candidates[0].content.contains("[REDACTED]"));
+
+        let pem = "My name is Ada and my key is\n-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAsecret\n-----END RSA PRIVATE KEY-----";
+        let pem_candidates = MemoryStore::extract(&[message(Role::User, pem)]);
+        for candidate in &pem_candidates {
+            assert!(!candidate.content.contains("MIIEowIBAAKCAQEAsecret"));
+            assert!(!candidate.content.contains("BEGIN RSA PRIVATE KEY"));
+        }
     }
 }

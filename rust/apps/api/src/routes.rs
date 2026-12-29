@@ -255,20 +255,40 @@ async fn authorize(
     }
 }
 
-fn strip_port(host_header: &str) -> &str {
+fn strip_port(host_header: &str) -> Option<&str> {
     let h = host_header.trim();
+    if h.is_empty() {
+        return None;
+    }
     if let Some(rest) = h.strip_prefix('[') {
-        if let Some(end) = rest.find(']') {
-            return &h[..=end + 1];
+        let end = rest.find(']')?;
+        let host = &h[..=end + 1];
+        let after = &rest[end + 1..];
+        if after.is_empty() {
+            return Some(host);
         }
-        return h;
-    }
-    if let Some((host, port)) = h.rsplit_once(':') {
+        let port = after.strip_prefix(':')?;
         if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) {
-            return host;
+            return Some(host);
         }
+        return None;
     }
-    h
+    if h.contains(']') {
+        return None;
+    }
+    let colon_count = h.bytes().filter(|&b| b == b':').count();
+    if colon_count == 0 {
+        return Some(h);
+    }
+    if colon_count == 1 {
+        let (host, port) = h.split_once(':')?;
+        if !host.is_empty() && !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) {
+            return Some(host);
+        }
+        return None;
+    }
+    // Unbracketed IPv6 literal (e.g. "::1") — preserve intact.
+    Some(h)
 }
 
 fn is_loopback_host(host: &str) -> bool {
@@ -279,12 +299,15 @@ fn is_loopback_host(host: &str) -> bool {
 }
 
 fn is_allowed_host(raw_host: &str) -> bool {
-    let host = strip_port(raw_host);
+    let Some(host) = strip_port(raw_host) else {
+        return false;
+    };
     if is_loopback_host(host) {
         return true;
     }
-    if let Ok(bind) = std::env::var("KAAL_BIND") {
-        let configured = strip_port(bind.trim());
+    if let Ok(bind) = std::env::var("KAAL_BIND")
+        && let Some(configured) = strip_port(bind.trim())
+    {
         if !configured.is_empty() && host.eq_ignore_ascii_case(configured) {
             return true;
         }
@@ -313,7 +336,7 @@ fn is_allowed_origin(raw_origin: &str) -> bool {
     if authority.contains('@') {
         return false;
     }
-    is_loopback_host(strip_port(authority))
+    strip_port(authority).is_some_and(is_loopback_host)
 }
 
 fn constant_time_eq(a: &str, b: &str) -> bool {
@@ -2515,6 +2538,41 @@ fn conflict_response(code: &str, message: impl Into<String>) -> Response {
         .into_response()
 }
 
+async fn settle_linked_task_and_step(
+    state: &Arc<AppState>,
+    approval: &kaal_core::ApprovalRequest,
+    step_status: kaal_core::StepStatus,
+    task_status: kaal_core::TaskStatus,
+    reason: &str,
+    now: chrono::DateTime<chrono::Utc>,
+) {
+    let Some(task_id) = approval.task_id else {
+        return;
+    };
+    if let Some(step_id) = approval.step_id
+        && let Ok(steps) = state.db.list_steps(task_id).await
+        && let Some(mut step) = steps.into_iter().find(|s| s.id == step_id)
+    {
+        step.status = step_status;
+        step.error = Some(reason.into());
+        step.finished_at = Some(now);
+        let _ = state.db.update_step(&step).await;
+    }
+    if let Ok(Some(mut task)) = state.db.get_task(task_id).await
+        && !task.status.is_terminal()
+    {
+        task.status = task_status;
+        task.error = Some(reason.into());
+        task.completed_at = Some(now);
+        task.updated_at = now;
+        if state.db.update_task(&task).await.is_ok() {
+            let _ = state
+                .events
+                .send(kaal_core::KaalEvent::TaskUpdated { task });
+        }
+    }
+}
+
 async fn emergency_stop(State(state): State<Arc<AppState>>) -> ApiResult {
     let cancelled_runs = state.cancel_all_runs();
     let stopped_mcp = state.stop_all_mcp_servers().await;
@@ -2571,6 +2629,7 @@ async fn decide_approval(
         );
     };
 
+    let now = chrono::Utc::now();
     let expected = kaal_security::action_hash(&approval.tool, &approval.arguments);
     if !kaal_security::constant_time_eq(approval.action_hash.as_bytes(), expected.as_bytes()) {
         let _ = state
@@ -2590,6 +2649,15 @@ async fn decide_approval(
                 )),
             ))
             .await;
+        settle_linked_task_and_step(
+            &state,
+            &approval,
+            kaal_core::StepStatus::Failed,
+            kaal_core::TaskStatus::Failed,
+            "stored approval action_hash does not match tool and arguments",
+            now,
+        )
+        .await;
         return conflict_response(
             "approval_tampered",
             "stored approval action_hash does not match tool and arguments",
@@ -2623,7 +2691,6 @@ async fn decide_approval(
         }
     }
 
-    let now = chrono::Utc::now();
     if status == kaal_core::ApprovalStatus::Denied {
         if let Err(error) = state
             .db
@@ -2642,31 +2709,79 @@ async fn decide_approval(
                 Some(format!("action_hash={expected}")),
             ))
             .await;
-        if let Some(task_id) = approval.task_id {
-            if let Some(step_id) = approval.step_id
-                && let Ok(steps) = state.db.list_steps(task_id).await
-                && let Some(mut step) = steps.into_iter().find(|s| s.id == step_id)
-            {
-                step.status = kaal_core::StepStatus::Cancelled;
-                step.error = Some("user denied action".into());
-                step.finished_at = Some(now);
-                let _ = state.db.update_step(&step).await;
-            }
-            if let Ok(Some(mut task)) = state.db.get_task(task_id).await
-                && !task.status.is_terminal()
-            {
-                task.status = kaal_core::TaskStatus::Cancelled;
-                task.error = Some("user denied action".into());
-                task.completed_at = Some(now);
-                task.updated_at = now;
-                if state.db.update_task(&task).await.is_ok() {
-                    let _ = state
-                        .events
-                        .send(kaal_core::KaalEvent::TaskUpdated { task });
-                }
-            }
-        }
+        settle_linked_task_and_step(
+            &state,
+            &approval,
+            kaal_core::StepStatus::Cancelled,
+            kaal_core::TaskStatus::Cancelled,
+            "user denied action",
+            now,
+        )
+        .await;
         return Json(json!({ "status": status.as_str(), "executed": false })).into_response();
+    }
+
+    if let Some(task_id) = approval.task_id
+        && let Ok(Some(task)) = state.db.get_task(task_id).await
+        && task.status.is_terminal()
+    {
+        let _ = state
+            .db
+            .decide_approval(id, kaal_core::ApprovalStatus::Denied)
+            .await;
+        state
+            .audit
+            .record(kaal_security::audit::entry(
+                "approval.task_terminal",
+                approval.category,
+                Some(approval.tool.clone()),
+                "rejected",
+                Some(format!(
+                    "action_hash={expected}; linked task status={}",
+                    task.status.as_str()
+                )),
+            ))
+            .await;
+        return conflict_response(
+            "task_already_terminal",
+            format!(
+                "linked task is already {} and will not execute approved action",
+                task.status.as_str()
+            ),
+        );
+    }
+
+    let verdict = state.policy.read().evaluate_tool(
+        &approval.tool,
+        approval.category,
+        approval.risk,
+        &approval.arguments,
+    );
+    if let kaal_security::Verdict::Deny { reason } = verdict {
+        let _ = state
+            .db
+            .decide_approval(id, kaal_core::ApprovalStatus::Denied)
+            .await;
+        state
+            .audit
+            .record(kaal_security::audit::entry(
+                "approval.policy_denied",
+                approval.category,
+                Some(approval.tool.clone()),
+                "denied",
+                Some(format!("action_hash={expected}; reason={reason}")),
+            ))
+            .await;
+        settle_linked_task_and_step(
+            &state,
+            &approval,
+            kaal_core::StepStatus::Failed,
+            kaal_core::TaskStatus::Failed,
+            &reason,
+            now,
+        )
+        .await;
+        return ApiError(KaalError::Blocked(reason)).into_response();
     }
 
     if approval.category == kaal_core::PermissionCategory::Shell {
@@ -2676,6 +2791,7 @@ async fn decide_approval(
             .and_then(|v| v.as_str())
             .unwrap_or("");
         if kaal_security::is_destructive_command(cmd) {
+            let reason = "destructive shell command blocked by policy";
             let _ = state
                 .db
                 .decide_approval(id, kaal_core::ApprovalStatus::Denied)
@@ -2690,10 +2806,16 @@ async fn decide_approval(
                     Some(format!("action_hash={expected}")),
                 ))
                 .await;
-            return ApiError(KaalError::Blocked(
-                "destructive shell command blocked by policy".into(),
-            ))
-            .into_response();
+            settle_linked_task_and_step(
+                &state,
+                &approval,
+                kaal_core::StepStatus::Failed,
+                kaal_core::TaskStatus::Failed,
+                reason,
+                now,
+            )
+            .await;
+            return ApiError(KaalError::Blocked(reason.into())).into_response();
         }
     }
 
