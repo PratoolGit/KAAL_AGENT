@@ -37,7 +37,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     IsWindowVisible, SW_RESTORE, SetCursorPos, SetForegroundWindow, ShowWindow,
 };
 
+use std::os::windows::process::CommandExt;
+
 use crate::{ComputerBackend, MouseButton, Screenshot, UiBounds, UiNode, WindowInfo};
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 pub struct WindowsBackend;
 
@@ -117,6 +121,7 @@ impl ComputerBackend for WindowsBackend {
             }
             let child = std::process::Command::new(&target)
                 .args(&args)
+                .creation_flags(CREATE_NO_WINDOW)
                 .spawn()
                 .map_err(|e| KaalError::Tool(format!("cannot launch {target}: {e}")))?;
             Ok(child.id())

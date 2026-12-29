@@ -21,6 +21,8 @@ use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+pub mod compact;
+pub mod motion;
 #[cfg(windows)]
 pub mod windows;
 
@@ -57,7 +59,7 @@ pub struct WindowInfo {
     pub visible: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UiBounds {
     pub x: i32,
@@ -216,11 +218,17 @@ impl ComputerService {
         }
     }
 
-    fn authorize(&self, action: &str, category: PermissionCategory, risk: RiskLevel) -> Result<()> {
+    fn authorize(
+        &self,
+        action: &str,
+        category: PermissionCategory,
+        risk: RiskLevel,
+        arguments: &serde_json::Value,
+    ) -> Result<()> {
         let verdict = self
             .policy
             .read()
-            .evaluate_tool(action, category, risk, &json!({}));
+            .evaluate_tool(action, category, risk, arguments);
         match verdict {
             Verdict::Allow { .. } => Ok(()),
             Verdict::Ask { reason, .. } => Err(KaalError::PermissionDenied(format!(
@@ -237,9 +245,10 @@ impl ComputerService {
         action: &str,
         category: PermissionCategory,
         risk: RiskLevel,
+        arguments: serde_json::Value,
         future: impl Future<Output = Result<T>>,
     ) -> Result<T> {
-        self.authorize(action, category, risk)?;
+        self.authorize(action, category, risk, &arguments)?;
         let started = std::time::Instant::now();
         let result = future.await;
         let outcome = if result.is_ok() { "ok" } else { "error" };
@@ -268,6 +277,7 @@ impl ComputerService {
             "computer.screenshot",
             PermissionCategory::Screenshot,
             RiskLevel::Low,
+            json!({}),
             self.backend.screenshot(),
         )
         .await
@@ -280,6 +290,7 @@ impl ComputerService {
             "computer.ocr",
             PermissionCategory::Screenshot,
             RiskLevel::Low,
+            json!({}),
             self.ocr.ocr(&png),
         )
         .await
@@ -290,6 +301,7 @@ impl ComputerService {
             "computer.windows",
             PermissionCategory::ReadOnly,
             RiskLevel::Low,
+            json!({}),
             self.backend.list_windows(),
         )
         .await
@@ -300,6 +312,7 @@ impl ComputerService {
             "computer.focus_window",
             PermissionCategory::AppLaunch,
             RiskLevel::Medium,
+            json!({"handle": handle}),
             self.backend.focus_window(handle),
         )
         .await
@@ -313,6 +326,7 @@ impl ComputerService {
             "computer.launch",
             PermissionCategory::AppLaunch,
             RiskLevel::Medium,
+            json!({"target": target, "args": args}),
             self.backend.launch(target, args),
         )
         .await
@@ -323,6 +337,7 @@ impl ComputerService {
             "computer.keys",
             PermissionCategory::InputControl,
             RiskLevel::High,
+            json!({"keys": keys}),
             self.backend.send_keys(keys),
         )
         .await
@@ -333,6 +348,7 @@ impl ComputerService {
             "computer.type",
             PermissionCategory::InputControl,
             RiskLevel::High,
+            json!({"text": text}),
             self.backend.type_text(text),
         )
         .await
@@ -343,17 +359,20 @@ impl ComputerService {
             "computer.mouse",
             PermissionCategory::InputControl,
             RiskLevel::High,
+            json!({"x": x, "y": y, "button": button}),
             self.backend.mouse_click(x, y, button),
         )
         .await
     }
 
     pub async fn uia_snapshot(&self, handle: Option<u64>, depth: u32) -> Result<UiNode> {
+        let depth = depth.clamp(1, 12);
         self.run(
             "computer.uia",
             PermissionCategory::ReadOnly,
             RiskLevel::Low,
-            self.backend.uia_snapshot(handle, depth.clamp(1, 12)),
+            json!({"handle": handle, "depth": depth}),
+            self.backend.uia_snapshot(handle, depth),
         )
         .await
     }
@@ -363,6 +382,7 @@ impl ComputerService {
             "computer.uia_invoke",
             PermissionCategory::InputControl,
             RiskLevel::Medium,
+            json!({"handle": handle, "name": name}),
             self.backend.uia_invoke(handle, name),
         )
         .await
@@ -1130,5 +1150,36 @@ mod tests {
         let error = backend.screenshot().await.unwrap_err();
         assert!(matches!(error, KaalError::Unsupported(_)));
         assert!(error.to_string().contains("Windows"));
+    }
+
+    #[test]
+    fn argument_scoped_deny_rule_blocks_matching_arguments() {
+        let (service, _backend) = service(3);
+        let rule = kaal_core::PermissionRule {
+            id: kaal_core::RuleId::new(),
+            category: PermissionCategory::ReadOnly,
+            pattern: "*secrets*".into(),
+            decision: kaal_core::PermissionDecision::Deny,
+            note: Some("block secret paths".into()),
+            created_at: Utc::now(),
+        };
+        service.policy.write().set_rules(vec![rule]);
+
+        let blocked = service.authorize(
+            "computer.uia",
+            PermissionCategory::ReadOnly,
+            RiskLevel::Low,
+            &json!({"path": "C:\\Users\\demo\\secrets\\notes.txt"}),
+        );
+        assert!(matches!(blocked, Err(KaalError::PermissionDenied(_))));
+        assert!(blocked.unwrap_err().to_string().contains("denied"));
+
+        let allowed = service.authorize(
+            "computer.uia",
+            PermissionCategory::ReadOnly,
+            RiskLevel::Low,
+            &json!({"path": "C:\\Users\\demo\\public\\readme.txt"}),
+        );
+        assert!(allowed.is_ok());
     }
 }
