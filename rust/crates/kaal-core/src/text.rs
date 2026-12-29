@@ -9,8 +9,13 @@ static SECRET_PATTERNS: Lazy<Vec<Regex>> = Lazy::new(|| {
         r"(?i)\bAKIA[0-9A-Z]{16}\b",
         r"(?i)\bgh[pousr]_[A-Za-z0-9]{20,}",
         r"(?i)\bxox[baprs]-[A-Za-z0-9\-]{10,}",
-        r#"(?i)("?(?:api[_-]?key|token|secret|password|authorization)"?\s*[:=]\s*")([^"]{6,})(")"#,
+        r"AIza[0-9A-Za-z_-]{35}",
+        r"ya29\.[0-9A-Za-z_.-]+",
+        r"(?i)(mongodb(?:\+srv)?://[^:\s/]+:)([^@\s]+)(@)",
+        r"(?i)(postgres(?:ql)?://[^:\s/]+:)([^@\s]+)(@)",
+        r#"(?i)("?(?:api[_-]?key|refresh[_-]?token|client[_-]?secret|access[_-]?token|token|secret|password|authorization)"?\s*[:=]\s*")([^"]{6,})(")"#,
         r"(?i)\beyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}",
+        r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----",
     ]
     .iter()
     .map(|p| Regex::new(p).expect("static redaction regex is valid"))
@@ -119,6 +124,85 @@ mod tests {
         );
         assert!(redact_secrets(r#"{"api_key":"supersecretvalue"}"#).contains("[REDACTED]"));
         assert_eq!(redact_secrets("nothing to hide"), "nothing to hide");
+    }
+
+    #[test]
+    fn redacts_google_keys_and_oauth_tokens() {
+        let gkey = "AIzaSyD1234567890abcdefghijklmnopqrstuv";
+        assert_eq!(gkey.len(), 39);
+        let out = redact_secrets(&format!("GOOGLE_API_KEY={gkey}"));
+        assert!(!out.contains(gkey));
+        assert!(out.contains("[REDACTED]"));
+
+        let oauth = "ya29.a0AfH6SMBxYz-1234567890._token";
+        let out = redact_secrets(&format!("token is {oauth}"));
+        assert!(!out.contains(oauth));
+        assert!(out.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn redacts_db_url_passwords_and_preserves_structure() {
+        let mongo = "mongodb+srv://alice:s3cr3tP4ss@cluster0.mongodb.net/app";
+        let out = redact_secrets(mongo);
+        assert_eq!(
+            out,
+            "mongodb+srv://alice:[REDACTED]@cluster0.mongodb.net/app"
+        );
+
+        let mongo_plain = "mongodb://bob:pw12345@localhost:27017/test";
+        assert_eq!(
+            redact_secrets(mongo_plain),
+            "mongodb://bob:[REDACTED]@localhost:27017/test"
+        );
+
+        let pg = "postgres://admin:topsecret@db.internal:5432/prod";
+        assert_eq!(
+            redact_secrets(pg),
+            "postgres://admin:[REDACTED]@db.internal:5432/prod"
+        );
+
+        let pgsql = "postgresql://svc:myPass99@db.local/main";
+        assert_eq!(
+            redact_secrets(pgsql),
+            "postgresql://svc:[REDACTED]@db.local/main"
+        );
+
+        // URLs without embedded passwords stay unchanged.
+        let safe_url = "postgres://localhost:5432/mydb";
+        assert_eq!(redact_secrets(safe_url), safe_url);
+    }
+
+    #[test]
+    fn redacts_extended_json_fields() {
+        for field in ["refresh_token", "client_secret", "access_token"] {
+            let sample = format!(r#"{{"{field}":"verysecretvalue123"}}"#);
+            let out = redact_secrets(&sample);
+            assert!(
+                !out.contains("verysecretvalue123"),
+                "field {field} was not redacted: {out}"
+            );
+            assert!(
+                out.contains(r#""[REDACTED]""#),
+                "field {field} missing placeholder: {out}"
+            );
+        }
+    }
+
+    #[test]
+    fn redacts_pem_private_key_blocks() {
+        let pem = "prefix\n-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAtest\n-----END RSA PRIVATE KEY-----\nsuffix";
+        let out = redact_secrets(pem);
+        assert!(!out.contains("MIIEowIBAAKCAQEAtest"));
+        assert!(!out.contains("BEGIN RSA PRIVATE KEY"));
+        assert!(out.contains("[REDACTED]"));
+        assert!(out.contains("prefix"));
+        assert!(out.contains("suffix"));
+
+        let ec_pem = "-----BEGIN PRIVATE KEY-----\nABC123\n-----END PRIVATE KEY-----";
+        assert_eq!(redact_secrets(ec_pem), "[REDACTED]");
+
+        let cert = "-----BEGIN CERTIFICATE-----\nPUBLICDATA\n-----END CERTIFICATE-----";
+        assert_eq!(redact_secrets(cert), cert);
     }
 
     #[test]

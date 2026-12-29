@@ -171,6 +171,12 @@ pub struct AppState {
     pub oauth: crate::oauth::OAuthBroker,
     /// Native Google sign-in flows (loopback callback, PKCE, system browser).
     pub google: crate::google_oauth::GoogleFlows,
+    /// Live task cancellation tokens keyed by TaskId.
+    pub active_runs: RwLock<HashMap<kaal_core::TaskId, tokio_util::sync::CancellationToken>>,
+    /// Parent cancellation token for all in-flight runs; rotated on emergency stop.
+    stop_token: RwLock<tokio_util::sync::CancellationToken>,
+    /// Serializes approval decisions so an approved action can execute at most once.
+    pub approval_lock: tokio::sync::Mutex<()>,
     pub events: broadcast::Sender<KaalEvent>,
     pub token: String,
 }
@@ -291,13 +297,106 @@ impl AppState {
             mcp: RwLock::new(HashMap::new()),
             oauth: crate::oauth::OAuthBroker::new(),
             google: crate::google_oauth::GoogleFlows::new(),
+            active_runs: RwLock::new(HashMap::new()),
+            stop_token: RwLock::new(tokio_util::sync::CancellationToken::new()),
+            approval_lock: tokio::sync::Mutex::new(()),
             events,
             token,
         });
 
+        state.recover_unfinished_tasks().await;
         state.start_mcp_servers().await;
         state.scheduler.start(std::time::Duration::from_secs(20));
         Ok(state)
+    }
+
+    /// Mark orphaned unfinished tasks from a previous crash/shutdown as failed
+    /// without silently re-executing them. `AwaitingApproval` tasks stay intact
+    /// so pending user approvals remain reviewable.
+    async fn recover_unfinished_tasks(&self) {
+        let unfinished = match self.db.unfinished_tasks().await {
+            Ok(tasks) => tasks,
+            Err(error) => {
+                tracing::warn!(%error, "failed to load unfinished tasks during recovery");
+                return;
+            }
+        };
+        for mut task in unfinished {
+            if !matches!(
+                task.status,
+                kaal_core::TaskStatus::Pending
+                    | kaal_core::TaskStatus::Planning
+                    | kaal_core::TaskStatus::Running
+                    | kaal_core::TaskStatus::Verifying
+            ) {
+                continue;
+            }
+            let previous = task.status.as_str();
+            let now = Utc::now();
+            task.status = kaal_core::TaskStatus::Failed;
+            task.error =
+                Some("interrupted by previous shutdown or crash; review before retrying".into());
+            task.completed_at = Some(now);
+            task.updated_at = now;
+            if let Err(error) = self.db.update_task(&task).await {
+                tracing::warn!(task = %task.id, %error, "failed to recover interrupted task");
+                continue;
+            }
+            self.audit
+                .record(kaal_security::audit::entry(
+                    "task.recovered_failed",
+                    kaal_core::PermissionCategory::Admin,
+                    Some(task.id.as_uuid().to_string()),
+                    "interrupted",
+                    Some(format!("previous_status={previous}; not re-executed")),
+                ))
+                .await;
+        }
+    }
+
+    /// Allocate a child cancellation token tied to the current emergency-stop generation.
+    pub fn child_run_token(&self) -> tokio_util::sync::CancellationToken {
+        self.stop_token.read().child_token()
+    }
+
+    /// Register a live task run so individual cancel and emergency stop reach it.
+    pub fn register_run(&self, id: kaal_core::TaskId, token: tokio_util::sync::CancellationToken) {
+        self.active_runs.write().insert(id, token);
+    }
+
+    /// Remove a finished task run from the active registry.
+    pub fn unregister_run(&self, id: kaal_core::TaskId) {
+        self.active_runs.write().remove(&id);
+    }
+
+    /// Cancel a single registered task run, returning true if a live token was cancelled.
+    pub fn cancel_run(&self, id: kaal_core::TaskId) -> bool {
+        if let Some(token) = self.active_runs.write().remove(&id) {
+            token.cancel();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Cancel all active runs and rotate the global stop token so future runs can proceed.
+    pub fn cancel_all_runs(&self) -> usize {
+        let prev_stop = std::mem::replace(
+            &mut *self.stop_token.write(),
+            tokio_util::sync::CancellationToken::new(),
+        );
+        prev_stop.cancel();
+        let runs: Vec<tokio_util::sync::CancellationToken> = self
+            .active_runs
+            .write()
+            .drain()
+            .map(|(_, token)| token)
+            .collect();
+        let count = runs.len();
+        for token in runs {
+            token.cancel();
+        }
+        count
     }
 
     /// Start every enabled, trusted MCP server and expose its tools.
@@ -361,17 +460,26 @@ impl AppState {
         }
     }
 
-    /// Gracefully stop background services (scheduler and any running MCP stdio
-    /// child processes) when the desktop shell exits.
-    pub async fn shutdown(&self) {
-        self.scheduler.stop();
+    /// Stop every running MCP server and remove its tools from the registry.
+    pub async fn stop_all_mcp_servers(&self) -> usize {
         let clients: Vec<Arc<McpClient>> = self.mcp.write().drain().map(|(_, c)| c).collect();
+        let count = clients.len();
         for client in clients {
             self.tools
                 .unregister_prefix(&kaal_mcp::tool_prefix(&client.config.name));
             client.shutdown().await;
-            tracing::info!(server = %client.config.name, "MCP server stopped on shutdown");
+            tracing::info!(server = %client.config.name, "MCP server stopped");
         }
+        count
+    }
+
+    /// Gracefully stop background services (active runs, scheduler, MCP stdio
+    /// child processes, and any managed browser process) when the shell exits.
+    pub async fn shutdown(&self) {
+        self.cancel_all_runs();
+        self.scheduler.stop();
+        self.stop_all_mcp_servers().await;
+        self.browser.close().await;
     }
 
     /// Build a provider client, surfacing a clear error when the key is missing.

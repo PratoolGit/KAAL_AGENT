@@ -14,7 +14,7 @@ use std::sync::Arc;
 use chrono::{Duration, Utc};
 use kaal_core::{
     ConversationId, KaalError, MemoryId, MemoryItem, MemoryKind, Message, Result, Role,
-    text::{approx_tokens, content_hash, normalize_whitespace, truncate_chars},
+    text::{approx_tokens, content_hash, normalize_whitespace, redact_secrets, truncate_chars},
 };
 use kaal_storage::Database;
 use once_cell::sync::Lazy;
@@ -86,7 +86,8 @@ impl MemoryStore {
         importance: f32,
         source_conversation: Option<ConversationId>,
     ) -> Result<MemoryItem> {
-        let content = normalize_whitespace(content);
+        let redacted = redact_secrets(content);
+        let content = normalize_whitespace(&redacted);
         if content.is_empty() {
             return Err(KaalError::InvalidInput("memory content is empty".into()));
         }
@@ -243,13 +244,14 @@ impl MemoryStore {
                 } else {
                     continue;
                 };
-                let hash = content_hash(trimmed);
+                let redacted = redact_secrets(trimmed);
+                let hash = content_hash(&redacted);
                 if candidates.iter().any(|c| content_hash(&c.content) == hash) {
                     continue;
                 }
                 candidates.push(MemoryCandidate {
                     kind,
-                    content: trimmed.to_string(),
+                    content: redacted,
                     importance,
                     confidence: 0.75,
                 });
@@ -522,5 +524,37 @@ mod tests {
     fn similarity_detects_contradictions() {
         assert!(token_similarity("prefers dark mode", "prefers light mode") > 0.5);
         assert!(token_similarity("completely different topic", "unrelated statement") < 0.2);
+    }
+
+    #[tokio::test]
+    async fn secrets_are_redacted_before_storage() {
+        let store = store().await;
+        let secret = "sk-abcdefghijklmnopqrstuvwxyz1234";
+        let item = store
+            .remember(
+                MemoryKind::Semantic,
+                &format!("My API key is {secret}"),
+                vec![],
+                0.7,
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(!item.content.contains(secret));
+        assert!(item.content.contains("[REDACTED]"));
+
+        let stored = store.db.list_memories(None, 10).await.unwrap();
+        assert_eq!(stored.len(), 1);
+        assert!(!stored[0].content.contains(secret));
+        assert!(stored[0].content.contains("[REDACTED]"));
+
+        let db_url = "postgres://admin:supersecretpw@db.internal:5432/app";
+        let candidates = MemoryStore::extract(&[message(
+            Role::User,
+            &format!("I prefer connecting to {db_url}"),
+        )]);
+        assert_eq!(candidates.len(), 1);
+        assert!(!candidates[0].content.contains("supersecretpw"));
+        assert!(candidates[0].content.contains("[REDACTED]"));
     }
 }

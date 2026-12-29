@@ -183,6 +183,7 @@ pub fn router_with_dist(state: Arc<AppState>, dist: std::path::PathBuf) -> Route
         .route("/permissions", get(list_permissions).post(set_permission))
         .route("/approvals", get(list_approvals))
         .route("/approvals/{id}", post(decide_approval))
+        .route("/stop", post(emergency_stop))
         .route("/updates/check", post(check_updates))
         .route("/events", get(events))
         .route_layer(middleware::from_fn_with_state(state.clone(), authorize))
@@ -207,14 +208,35 @@ fn web_dist() -> std::path::PathBuf {
         .unwrap_or_else(|_| std::path::PathBuf::from("apps/web/dist"))
 }
 
-/// Loopback token check. The token is generated per launch and handed to the
-/// webview through the Tauri bootstrap; nothing else on the machine has it.
+/// Loopback token, Host, and Origin check. The token is generated per launch
+/// and handed to the webview through the Tauri bootstrap; Host and Origin
+/// checks defend against DNS rebinding and cross-site request forgery.
 async fn authorize(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     request: axum::extract::Request,
     next: Next,
 ) -> Response {
+    if let Some(host_val) = headers.get(header::HOST) {
+        let ok = host_val.to_str().ok().is_some_and(is_allowed_host);
+        if !ok {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({"error": {"code": "forbidden_host", "message": "disallowed Host header"}})),
+            )
+                .into_response();
+        }
+    }
+    if let Some(origin_val) = headers.get(header::ORIGIN) {
+        let ok = origin_val.to_str().ok().is_some_and(is_allowed_origin);
+        if !ok {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({"error": {"code": "forbidden_origin", "message": "disallowed Origin header"}})),
+            )
+                .into_response();
+        }
+    }
     if matches!(request.uri().path(), "/health" | "/api/health") {
         return next.run(request).await;
     }
@@ -231,6 +253,67 @@ async fn authorize(
         )
             .into_response(),
     }
+}
+
+fn strip_port(host_header: &str) -> &str {
+    let h = host_header.trim();
+    if let Some(rest) = h.strip_prefix('[') {
+        if let Some(end) = rest.find(']') {
+            return &h[..=end + 1];
+        }
+        return h;
+    }
+    if let Some((host, port)) = h.rsplit_once(':') {
+        if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) {
+            return host;
+        }
+    }
+    h
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    matches!(
+        host.to_ascii_lowercase().as_str(),
+        "127.0.0.1" | "localhost" | "[::1]" | "::1"
+    )
+}
+
+fn is_allowed_host(raw_host: &str) -> bool {
+    let host = strip_port(raw_host);
+    if is_loopback_host(host) {
+        return true;
+    }
+    if let Ok(bind) = std::env::var("KAAL_BIND") {
+        let configured = strip_port(bind.trim());
+        if !configured.is_empty() && host.eq_ignore_ascii_case(configured) {
+            return true;
+        }
+        if configured == "::1" && host == "[::1]" {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_allowed_origin(raw_origin: &str) -> bool {
+    let lower = raw_origin.trim().to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "tauri://localhost" | "http://tauri.localhost" | "https://tauri.localhost"
+    ) {
+        return true;
+    }
+    let Some(rest) = lower
+        .strip_prefix("http://")
+        .or_else(|| lower.strip_prefix("https://"))
+    else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.contains('@') {
+        return false;
+    }
+    is_loopback_host(strip_port(authority))
 }
 
 fn constant_time_eq(a: &str, b: &str) -> bool {
@@ -518,6 +601,26 @@ struct ChatBody {
     agent: Option<String>,
 }
 
+struct TaskTrackingSink {
+    state: Arc<AppState>,
+    token: CancellationToken,
+    tracked_task_id: Arc<parking_lot::Mutex<Option<kaal_core::TaskId>>>,
+    inner: BroadcastSink,
+}
+
+impl kaal_agent::EventSink for TaskTrackingSink {
+    fn emit(&self, event: kaal_core::KaalEvent) {
+        if let kaal_core::KaalEvent::TaskUpdated { task } = &event {
+            let mut slot = self.tracked_task_id.lock();
+            if slot.is_none() {
+                *slot = Some(task.id);
+                self.state.register_run(task.id, self.token.clone());
+            }
+        }
+        self.inner.emit(event);
+    }
+}
+
 async fn chat(
     State(state): State<Arc<AppState>>,
     Json(body): Json<ChatBody>,
@@ -561,6 +664,7 @@ async fn chat(
             "mode": mode.as_str(),
             "agent": body.agent.clone(),
         }));
+        let cancel_token = state_clone.child_run_token();
         if mode == AgentMode::Ask {
             let sink_tx = tx.clone();
             let mut sink = move |chunk: ChatChunk| match chunk {
@@ -578,21 +682,31 @@ async fn chat(
                 }
                 ChatChunk::Done { .. } => {}
             };
-            match run_turn(
-                provider.as_ref(),
-                &model_id,
-                &state_clone.db,
-                &state_clone.memory,
-                &BroadcastSink {
-                    sender: state_clone.events.clone(),
-                },
-                conversation_id,
-                &text,
-                &mut sink,
-                settings.max_context_tokens.min(4_000) as usize,
-            )
-            .await
-            {
+            let broadcast = BroadcastSink {
+                sender: state_clone.events.clone(),
+            };
+            let turn_res = tokio::select! {
+                biased;
+                _ = cancel_token.cancelled() => {
+                    let _ = tx.send(json!({
+                        "type": "error",
+                        "message": "run cancelled",
+                    }));
+                    return;
+                }
+                res = run_turn(
+                    provider.as_ref(),
+                    &model_id,
+                    &state_clone.db,
+                    &state_clone.memory,
+                    &broadcast,
+                    conversation_id,
+                    &text,
+                    &mut sink,
+                    settings.max_context_tokens.min(4_000) as usize,
+                ) => res,
+            };
+            match turn_res {
                 Ok(outcome) => {
                     let _ = tx.send(json!({
                         "type": "done",
@@ -610,8 +724,14 @@ async fn chat(
                 }
             }
         } else {
-            let events = BroadcastSink {
-                sender: state_clone.events.clone(),
+            let tracked_task_id = Arc::new(parking_lot::Mutex::new(None));
+            let events = TaskTrackingSink {
+                state: state_clone.clone(),
+                token: cancel_token.clone(),
+                tracked_task_id: tracked_task_id.clone(),
+                inner: BroadcastSink {
+                    sender: state_clone.events.clone(),
+                },
             };
             let role = match body.agent.as_deref() {
                 Some(id) if !id.is_empty() && id != "assistant" => {
@@ -658,16 +778,19 @@ async fn chat(
             };
             let user_msg = kaal_core::Message::new(conversation_id, kaal_core::Role::User, &text);
             let _ = state_clone.db.insert_message(&user_msg).await;
-            match runtime
+            let run_result = runtime
                 .run(
                     &text,
                     mode,
                     Some(conversation_id),
                     approvals.as_ref(),
-                    CancellationToken::new(),
+                    cancel_token,
                 )
-                .await
-            {
+                .await;
+            if let Some(task_id) = tracked_task_id.lock().take() {
+                state_clone.unregister_run(task_id);
+            }
+            match run_result {
                 Ok(outcome) => {
                     let task = outcome.task();
                     let payload = match &outcome {
@@ -828,8 +951,9 @@ async fn update_memory(
         if trimmed.is_empty() {
             return Err(KaalError::InvalidInput("content cannot be empty".into()).into());
         }
-        item.content = trimmed.to_string();
-        item.content_hash = kaal_core::text::content_hash(trimmed);
+        let redacted = kaal_core::text::redact_secrets(trimmed);
+        item.content = redacted.clone();
+        item.content_hash = kaal_core::text::content_hash(&redacted);
     }
     if let Some(importance) = body.get("importance").and_then(|v| v.as_f64()) {
         item.importance = (importance as f32).clamp(0.0, 1.0);
@@ -899,6 +1023,7 @@ async fn cancel_task(State(state): State<Arc<AppState>>, Path(id): Path<String>)
         .get_task(id)
         .await?
         .ok_or_else(|| KaalError::NotFound("task".into()))?;
+    let live_cancelled = state.cancel_run(id);
     if !matches!(
         task.status,
         kaal_core::TaskStatus::Completed
@@ -914,6 +1039,16 @@ async fn cancel_task(State(state): State<Arc<AppState>>, Path(id): Path<String>)
             .events
             .send(kaal_core::KaalEvent::TaskUpdated { task: task.clone() });
         state
+            .audit
+            .record(kaal_security::audit::entry(
+                "task.cancelled",
+                kaal_core::PermissionCategory::Admin,
+                Some(task.id.as_uuid().to_string()),
+                "cancelled",
+                Some(format!("live_cancelled={live_cancelled}")),
+            ))
+            .await;
+        state
             .db
             .log_execution(
                 "task",
@@ -926,7 +1061,9 @@ async fn cancel_task(State(state): State<Arc<AppState>>, Path(id): Path<String>)
             .await
             .ok();
     }
-    Ok(Json(json!({ "task": task })))
+    Ok(Json(
+        json!({ "task": task, "liveCancelled": live_cancelled }),
+    ))
 }
 
 async fn delete_task(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> ApiResult {
@@ -2370,21 +2507,307 @@ async fn list_approvals(State(state): State<Arc<AppState>>) -> ApiResult {
     Ok(Json(json!({ "approvals": approvals })))
 }
 
+fn conflict_response(code: &str, message: impl Into<String>) -> Response {
+    (
+        StatusCode::CONFLICT,
+        Json(json!({ "error": { "code": code, "message": message.into() } })),
+    )
+        .into_response()
+}
+
+async fn emergency_stop(State(state): State<Arc<AppState>>) -> ApiResult {
+    let cancelled_runs = state.cancel_all_runs();
+    let stopped_mcp = state.stop_all_mcp_servers().await;
+    state
+        .audit
+        .record(kaal_security::audit::entry(
+            "system.emergency_stop",
+            kaal_core::PermissionCategory::Admin,
+            None,
+            "stopped",
+            Some(format!(
+                "cancelled_runs={cancelled_runs}, stopped_mcp={stopped_mcp}"
+            )),
+        ))
+        .await;
+    Ok(Json(json!({
+        "stopped": true,
+        "cancelledRuns": cancelled_runs,
+        "stoppedMcpServers": stopped_mcp,
+    })))
+}
+
 async fn decide_approval(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
     Json(body): Json<Value>,
-) -> ApiResult {
-    let id: kaal_core::ApprovalId = id
-        .parse()
-        .map_err(|_| KaalError::InvalidInput("invalid approval id".into()))?;
+) -> Response {
+    let id: kaal_core::ApprovalId = match id.parse() {
+        Ok(id) => id,
+        Err(_) => {
+            return ApiError(KaalError::InvalidInput("invalid approval id".into())).into_response();
+        }
+    };
     let status = match body.get("decision").and_then(|v| v.as_str()) {
         Some("approve") => kaal_core::ApprovalStatus::Approved,
         Some("deny") => kaal_core::ApprovalStatus::Denied,
-        _ => return Err(KaalError::InvalidInput("decision must be approve or deny".into()).into()),
+        _ => {
+            return ApiError(KaalError::InvalidInput(
+                "decision must be approve or deny".into(),
+            ))
+            .into_response();
+        }
     };
-    state.db.decide_approval(id, status).await?;
-    Ok(Json(json!({ "status": status.as_str() })))
+
+    let _guard = state.approval_lock.lock().await;
+    let pending = match state.db.pending_approvals().await {
+        Ok(list) => list,
+        Err(error) => return ApiError(error).into_response(),
+    };
+    let Some(approval) = pending.into_iter().find(|a| a.id == id) else {
+        return conflict_response(
+            "approval_not_pending",
+            "approval does not exist or has already been decided",
+        );
+    };
+
+    let expected = kaal_security::action_hash(&approval.tool, &approval.arguments);
+    if !kaal_security::constant_time_eq(approval.action_hash.as_bytes(), expected.as_bytes()) {
+        let _ = state
+            .db
+            .decide_approval(id, kaal_core::ApprovalStatus::Denied)
+            .await;
+        state
+            .audit
+            .record(kaal_security::audit::entry(
+                "approval.tampered",
+                approval.category,
+                Some(approval.tool.clone()),
+                "denied",
+                Some(format!(
+                    "approval_id={}; stored hash does not match expected={expected}",
+                    approval.id
+                )),
+            ))
+            .await;
+        return conflict_response(
+            "approval_tampered",
+            "stored approval action_hash does not match tool and arguments",
+        );
+    }
+
+    if let Some(val) = body.get("actionHash")
+        && !val.is_null()
+    {
+        let matches_expected = val.as_str().is_some_and(|provided| {
+            kaal_security::constant_time_eq(provided.as_bytes(), expected.as_bytes())
+        });
+        if !matches_expected {
+            state
+                .audit
+                .record(kaal_security::audit::entry(
+                    "approval.hash_mismatch",
+                    approval.category,
+                    Some(approval.tool.clone()),
+                    "rejected",
+                    Some(format!(
+                        "approval_id={}; client actionHash mismatch",
+                        approval.id
+                    )),
+                ))
+                .await;
+            return conflict_response(
+                "action_hash_mismatch",
+                "provided actionHash does not match the pending action",
+            );
+        }
+    }
+
+    let now = chrono::Utc::now();
+    if status == kaal_core::ApprovalStatus::Denied {
+        if let Err(error) = state
+            .db
+            .decide_approval(id, kaal_core::ApprovalStatus::Denied)
+            .await
+        {
+            return ApiError(error).into_response();
+        }
+        state
+            .audit
+            .record(kaal_security::audit::entry(
+                "approval.denied",
+                approval.category,
+                Some(approval.tool.clone()),
+                "denied",
+                Some(format!("action_hash={expected}")),
+            ))
+            .await;
+        if let Some(task_id) = approval.task_id {
+            if let Some(step_id) = approval.step_id
+                && let Ok(steps) = state.db.list_steps(task_id).await
+                && let Some(mut step) = steps.into_iter().find(|s| s.id == step_id)
+            {
+                step.status = kaal_core::StepStatus::Cancelled;
+                step.error = Some("user denied action".into());
+                step.finished_at = Some(now);
+                let _ = state.db.update_step(&step).await;
+            }
+            if let Ok(Some(mut task)) = state.db.get_task(task_id).await
+                && !task.status.is_terminal()
+            {
+                task.status = kaal_core::TaskStatus::Cancelled;
+                task.error = Some("user denied action".into());
+                task.completed_at = Some(now);
+                task.updated_at = now;
+                if state.db.update_task(&task).await.is_ok() {
+                    let _ = state
+                        .events
+                        .send(kaal_core::KaalEvent::TaskUpdated { task });
+                }
+            }
+        }
+        return Json(json!({ "status": status.as_str(), "executed": false })).into_response();
+    }
+
+    if approval.category == kaal_core::PermissionCategory::Shell {
+        let cmd = approval
+            .arguments
+            .get("command")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if kaal_security::is_destructive_command(cmd) {
+            let _ = state
+                .db
+                .decide_approval(id, kaal_core::ApprovalStatus::Denied)
+                .await;
+            state
+                .audit
+                .record(kaal_security::audit::entry(
+                    "approval.blocked_destructive",
+                    approval.category,
+                    Some(approval.tool.clone()),
+                    "denied",
+                    Some(format!("action_hash={expected}")),
+                ))
+                .await;
+            return ApiError(KaalError::Blocked(
+                "destructive shell command blocked by policy".into(),
+            ))
+            .into_response();
+        }
+    }
+
+    if let Err(error) = state
+        .db
+        .decide_approval(id, kaal_core::ApprovalStatus::Approved)
+        .await
+    {
+        return ApiError(error).into_response();
+    }
+    state
+        .audit
+        .record(kaal_security::audit::entry(
+            "approval.approved",
+            approval.category,
+            Some(approval.tool.clone()),
+            "approved",
+            Some(format!("action_hash={expected}")),
+        ))
+        .await;
+
+    let call = kaal_core::ToolCall {
+        id: approval.id.as_uuid().to_string(),
+        name: approval.tool.clone(),
+        arguments: approval.arguments.clone(),
+    };
+    let result = state.tools.execute(&state.tool_ctx, &call).await;
+    let output = kaal_core::text::redact_secrets(&result.content);
+    let error = result.error.map(|e| kaal_core::text::redact_secrets(&e));
+
+    state
+        .audit
+        .record(kaal_security::audit::entry(
+            "tool.approved_exec",
+            approval.category,
+            Some(approval.tool.clone()),
+            if result.ok { "ok" } else { "error" },
+            Some(format!(
+                "action_hash={expected}; {}",
+                if result.ok {
+                    output.as_str()
+                } else {
+                    error.as_deref().unwrap_or("")
+                }
+            )),
+        ))
+        .await;
+    state
+        .db
+        .log_execution(
+            "tool",
+            "approval",
+            &approval.tool,
+            Some(if result.ok {
+                output.as_str()
+            } else {
+                error.as_deref().unwrap_or("")
+            }),
+            approval.task_id,
+            result.ok,
+        )
+        .await
+        .ok();
+
+    if let Some(task_id) = approval.task_id {
+        if let Some(step_id) = approval.step_id
+            && let Ok(steps) = state.db.list_steps(task_id).await
+            && let Some(mut step) = steps.into_iter().find(|s| s.id == step_id)
+        {
+            if result.ok {
+                step.status = kaal_core::StepStatus::Succeeded;
+                step.result = Some(output.clone());
+                step.verification =
+                    Some("executed after explicit user approval; tool returned ok".into());
+            } else {
+                step.status = kaal_core::StepStatus::Failed;
+                step.error = error.clone();
+            }
+            step.finished_at = Some(now);
+            let _ = state.db.update_step(&step).await;
+        }
+        if let Ok(Some(mut task)) = state.db.get_task(task_id).await
+            && !task.status.is_terminal()
+        {
+            if result.ok {
+                task.status = kaal_core::TaskStatus::Completed;
+                task.result = Some(output.clone());
+                task.summary = Some(format!(
+                    "approved `{}` executed; verify external side effects if applicable",
+                    approval.tool
+                ));
+                task.completed_steps = task.completed_steps.saturating_add(1);
+            } else {
+                task.status = kaal_core::TaskStatus::Failed;
+                task.error = error.clone();
+            }
+            task.completed_at = Some(now);
+            task.updated_at = now;
+            if state.db.update_task(&task).await.is_ok() {
+                let _ = state
+                    .events
+                    .send(kaal_core::KaalEvent::TaskUpdated { task });
+            }
+        }
+    }
+
+    Json(json!({
+        "status": status.as_str(),
+        "executed": true,
+        "ok": result.ok,
+        "output": output,
+        "error": error,
+    }))
+    .into_response()
 }
 
 async fn check_updates(State(state): State<Arc<AppState>>) -> ApiResult {

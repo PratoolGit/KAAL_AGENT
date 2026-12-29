@@ -97,29 +97,30 @@ pub fn action_hash(tool: &str, arguments: &Value) -> String {
     hex::encode(hasher.finalize())
 }
 
-static DESTRUCTIVE_PATTERNS: &[&str] = &[
-    r"(?i)\brm\s+(-[a-z]*[rf][a-z]*\s+)+",
-    r"(?i)\brmdir\s+/s\b",
-    r"(?i)\bdel\s+/[fsq]\b",
-    r"(?i)\bformat\s+[a-z]:",
-    r"(?i)\bdiskpart\b",
-    r"(?i)\bshutdown\b",
-    r"(?i)\bmkfs(\.|\s)",
-    r"(?i)\bdd\s+if=",
-    r"(?i)remove-item\b.*-recurse",
-    r"(?i)\breg\s+delete\b",
-    r"(?i)\bnet\s+user\b.*\/delete",
-    r"(?i):\(\)\s*\{\s*:\|:&\s*\};:",
-];
+static DESTRUCTIVE_PATTERNS: once_cell::sync::Lazy<Vec<Regex>> = once_cell::sync::Lazy::new(|| {
+    [
+        r"(?i)\brm\s+(-[a-z]*[rf][a-z]*\s+)+",
+        r"(?i)\brmdir\s+/s\b",
+        r"(?i)\bdel\s+/[fsq]\b",
+        r"(?i)\bformat\s+[a-z]:",
+        r"(?i)\bdiskpart\b",
+        r"(?i)\bshutdown\b",
+        r"(?i)\bmkfs(\.|\s)",
+        r"(?i)\bdd\s+if=",
+        r"(?i)remove-item\b.*-recurse",
+        r"(?i)\breg\s+delete\b",
+        r"(?i)\bnet\s+user\b.*\/delete",
+        r"(?i):\(\)\s*\{\s*:\|:&\s*\};:",
+    ]
+    .iter()
+    .map(|pattern| Regex::new(pattern).expect("static destructive command regex is valid"))
+    .collect()
+});
 
 /// Heuristic used before asking the user: destructive shell commands are never
 /// auto-approved, regardless of autonomy level.
 pub fn is_destructive_command(command: &str) -> bool {
-    DESTRUCTIVE_PATTERNS.iter().any(|pattern| {
-        Regex::new(pattern)
-            .map(|re| re.is_match(command))
-            .unwrap_or(false)
-    })
+    DESTRUCTIVE_PATTERNS.iter().any(|re| re.is_match(command))
 }
 
 #[derive(Debug, Clone)]
