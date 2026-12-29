@@ -2460,6 +2460,45 @@ button {
   max-height: 120px;
 }
 
+.approval-hash {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  color: var(--muted);
+  font-family: var(--font-mono, monospace);
+}
+
+.emergency-stop-btn {
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.emergency-stop-btn:hover:not(:disabled) {
+  border-color: var(--red);
+}
+
+.cmdk-item.danger .cmdk-icon,
+.cmdk-item.danger .cmdk-label {
+  color: var(--red);
+}
+
+.tl-dot.warn {
+  background: var(--amber-soft);
+  color: var(--amber);
+  border-color: transparent;
+}
+
+.computer-preview {
+  display: block;
+  width: 100%;
+  max-height: 520px;
+  object-fit: contain;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line-subtle);
+  background: var(--bg);
+}
+
 .toasts {
   position: fixed;
   bottom: 18px;

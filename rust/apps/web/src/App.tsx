@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, hasToken } from './api';
-import type { ActivityRow, ApprovalRow, Bootstrap, NavKey } from './types';
+import type { ActivityRow, ApprovalRow, Bootstrap, EmergencyStopResponse, NavKey } from './types';
 import { Icon } from './icons';
 import { Badge, ErrorBoundary, Spinner, formatTime, riskTone, useFocusTrap } from './components/ui';
 import { Wizard } from './components/Wizard';
@@ -18,6 +18,7 @@ import { ChatView } from './views/Chat';
 import { LiveView } from './views/Live';
 import { TasksView } from './views/Tasks';
 import { AgentsView } from './views/Agents';
+import { ComputerView } from './views/Computer';
 import { MemoryView } from './views/Memory';
 import { IntegrationsView } from './views/Integrations';
 import { McpView } from './views/Mcp';
@@ -38,7 +39,9 @@ export interface ViewProps {
   themeMode: ThemeMode;
   setThemeMode: (mode: ThemeMode) => void;
   approvals: ApprovalRow[];
-  decideApproval: (id: string, decision: 'approve' | 'deny') => Promise<void>;
+  decideApproval: (id: string, decision: 'approve' | 'deny', actionHash?: string) => Promise<void>;
+  onEmergencyStop: () => Promise<void>;
+  stopping: boolean;
   initialConversationId: string | null;
   initialChatPrompt: string | null;
   initialChatMode: 'ask' | 'plan' | 'execute' | 'autonomous' | null;
@@ -61,6 +64,7 @@ const NAV: NavEntry[] = [
   { key: 'live', label: 'Live Talk', icon: 'live', title: 'Live Talk', sub: 'Hands-free voice conversation', group: 'Core' },
   { key: 'tasks', label: 'Tasks', icon: 'tasks', title: 'Tasks', sub: 'Every agent run with its steps and approvals', group: 'Workspace' },
   { key: 'agents', label: 'Agents', icon: 'agents', title: 'Agents', sub: 'Autonomy, specialized roles and permissions', group: 'Workspace' },
+  { key: 'computer', label: 'Computer Use', icon: 'terminal', title: 'Computer Use', sub: 'Desktop automation status, windows and screenshots', group: 'Workspace' },
   { key: 'memory', label: 'Memory', icon: 'memory', title: 'Memory', sub: 'What KAAL remembers about you', group: 'Workspace' },
   { key: 'integrations', label: 'Integrations', icon: 'integrations', title: 'Integrations', sub: 'Connect the services you already use', group: 'Workspace' },
   { key: 'mcp', label: 'MCP', icon: 'mcp', title: 'MCP', sub: 'Model Context Protocol servers', group: 'Workspace' },
@@ -89,6 +93,7 @@ export default function App() {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [approvals, setApprovals] = useState<ApprovalRow[]>([]);
   const [recentActivity, setRecentActivity] = useState<ActivityRow[]>([]);
+  const [stopping, setStopping] = useState(false);
   const [initialConversationId, setInitialConversationId] = useState<string | null>(null);
   const [initialChatPrompt, setInitialChatPrompt] = useState<string | null>(null);
   const [initialChatMode, setInitialChatMode] = useState<'ask' | 'plan' | 'execute' | 'autonomous' | null>(null);
@@ -168,9 +173,10 @@ export default function App() {
   }, [refreshApprovals]);
 
   const decideApproval = useCallback(
-    async (id: string, decision: 'approve' | 'deny') => {
+    async (id: string, decision: 'approve' | 'deny', actionHash?: string) => {
       try {
-        await api.post(`/approvals/${id}`, { decision });
+        const body = actionHash ? { decision, actionHash } : { decision };
+        await api.post(`/approvals/${id}`, body);
         notify(decision === 'approve' ? 'Action approved' : 'Action denied');
         await refreshApprovals();
       } catch (failure) {
@@ -179,6 +185,29 @@ export default function App() {
     },
     [notify, refreshApprovals],
   );
+
+  const triggerEmergencyStop = useCallback(async () => {
+    if (stopping) return;
+    setStopping(true);
+    try {
+      const result = await api.post<EmergencyStopResponse>('/stop');
+      notify(
+        `Stopped ${result.cancelledRuns} active run(s), ${result.stoppedMcpServers} MCP server(s)`,
+      );
+      window.dispatchEvent(new CustomEvent('kaal:emergency-stop'));
+      await Promise.allSettled([refresh(), refreshApprovals()]);
+      if (drawerOpen) {
+        void api
+          .get<{ executions: ActivityRow[] }>('/activity?limit=12')
+          .then((data) => setRecentActivity(data.executions))
+          .catch(() => undefined);
+      }
+    } catch (failure) {
+      notify(`Emergency Stop failed: ${(failure as Error).message}`, 'error');
+    } finally {
+      setStopping(false);
+    }
+  }, [drawerOpen, notify, refresh, refreshApprovals, stopping]);
 
   useEffect(() => {
     let cancelled = false;
@@ -226,10 +255,13 @@ export default function App() {
     void refreshApprovals();
   }, [drawerOpen, boot, refreshApprovals]);
 
-  // Global shortcuts: Ctrl/Cmd+K for command palette, Ctrl/Cmd+B for sidebar, Ctrl/Cmd+N for new chat.
+  // Global shortcuts: Ctrl/Cmd+Shift+Escape for emergency stop, Ctrl/Cmd+K for command palette, Ctrl/Cmd+B for sidebar, Ctrl/Cmd+N for new chat.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+      if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key === 'Escape') {
+        event.preventDefault();
+        void triggerEmergencyStop();
+      } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault();
         setPaletteOpen((open) => !open);
       } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'b') {
@@ -251,7 +283,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [drawerOpen, mobileNavOpen, toggleSidebar]);
+  }, [drawerOpen, mobileNavOpen, toggleSidebar, triggerEmergencyStop]);
 
   const openWizard = useCallback(() => setWizard(true), []);
 
@@ -302,6 +334,15 @@ export default function App() {
     }));
     const actions: CommandItem[] = [
       {
+        id: 'action-emergency-stop',
+        label: 'Emergency Stop',
+        group: 'Actions',
+        hint: 'Cancel active runs and stop MCP servers (Ctrl+Shift+Esc)',
+        icon: 'stop',
+        danger: true,
+        run: () => void triggerEmergencyStop(),
+      },
+      {
         id: 'action-new-chat',
         label: 'New chat',
         group: 'Actions',
@@ -342,7 +383,7 @@ export default function App() {
       })),
     ];
     return [...actions, ...navCmds];
-  }, [approvals.length, navigate, setThemeConcept, setThemeMode, startChatWithPrompt, themeMode]);
+  }, [approvals.length, navigate, setThemeConcept, setThemeMode, startChatWithPrompt, themeMode, triggerEmergencyStop]);
 
   const viewProps = useMemo<ViewProps | null>(() => {
     if (!boot) return null;
@@ -360,6 +401,8 @@ export default function App() {
       setThemeMode,
       approvals,
       decideApproval,
+      onEmergencyStop: triggerEmergencyStop,
+      stopping,
       initialConversationId,
       initialChatPrompt,
       initialChatMode,
@@ -383,8 +426,10 @@ export default function App() {
     setThemeConcept,
     setThemeMode,
     startChatWithPrompt,
+    stopping,
     themeConcept,
     themeMode,
+    triggerEmergencyStop,
   ]);
 
   if (!hasToken()) {
@@ -570,6 +615,17 @@ export default function App() {
           </div>
           <div className="topbar-actions">
             <button
+              type="button"
+              className="btn small danger emergency-stop-btn"
+              onClick={() => void triggerEmergencyStop()}
+              disabled={stopping}
+              aria-label="Emergency Stop"
+              title="Emergency Stop — cancel active runs and stop MCP servers (Ctrl+Shift+Esc)"
+            >
+              <Icon name="stop" size={12} />
+              <span>{stopping ? 'Stopping…' : 'Stop'}</span>
+            </button>
+            <button
               className="cmdk-trigger"
               onClick={() => setPaletteOpen(true)}
               aria-label="Open command palette"
@@ -628,6 +684,7 @@ export default function App() {
             {view === 'live' && <LiveView {...viewProps} />}
             {view === 'tasks' && <TasksView {...viewProps} />}
             {view === 'agents' && <AgentsView {...viewProps} />}
+            {view === 'computer' && <ComputerView {...viewProps} />}
             {view === 'memory' && <MemoryView {...viewProps} />}
             {view === 'integrations' && <IntegrationsView {...viewProps} />}
             {view === 'mcp' && <McpView {...viewProps} />}
@@ -699,6 +756,11 @@ export default function App() {
                         <Badge tone={riskTone(item.risk)}>{item.risk}</Badge>
                       </div>
                       <div className="small muted">{item.summary}</div>
+                      {item.actionHash && (
+                        <span className="approval-hash" title={`Action hash: ${item.actionHash}`}>
+                          hash: {item.actionHash.slice(0, 12)}…
+                        </span>
+                      )}
                       <pre className="approval-card-args mono">
                         {JSON.stringify(item.arguments, null, 2)}
                       </pre>
@@ -706,14 +768,14 @@ export default function App() {
                         <button
                           type="button"
                           className="btn small"
-                          onClick={() => void decideApproval(item.id, 'deny')}
+                          onClick={() => void decideApproval(item.id, 'deny', item.actionHash)}
                         >
                           Deny
                         </button>
                         <button
                           type="button"
                           className="btn primary small"
-                          onClick={() => void decideApproval(item.id, 'approve')}
+                          onClick={() => void decideApproval(item.id, 'approve', item.actionHash)}
                         >
                           Approve
                         </button>

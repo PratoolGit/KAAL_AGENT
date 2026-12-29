@@ -5,6 +5,25 @@ import type { ViewProps } from '../App';
 import { Badge, Empty, Panel, SearchInput, SkeletonRows, formatTime } from '../components/ui';
 import { Icon } from '../icons';
 
+const SUCCESS_OUTCOMES = new Set(['ok', 'approved', 'allowed', 'success', 'succeeded']);
+const FAILURE_OUTCOMES = new Set([
+  'denied',
+  'denied_by_user',
+  'cancelled',
+  'stopped',
+  'rejected',
+  'error',
+  'failed',
+  'blocked',
+]);
+
+function classifyOutcome(outcome: string): 'ok' | 'fail' | 'other' {
+  const normalized = outcome.trim().toLowerCase();
+  if (SUCCESS_OUTCOMES.has(normalized)) return 'ok';
+  if (FAILURE_OUTCOMES.has(normalized)) return 'fail';
+  return 'other';
+}
+
 export function ActivityView({ notify }: ViewProps) {
   const [executions, setExecutions] = useState<ActivityRow[]>([]);
   const [audit, setAudit] = useState<AuditRow[]>([]);
@@ -34,6 +53,12 @@ export function ActivityView({ notify }: ViewProps) {
     void load();
   }, [load]);
 
+  useEffect(() => {
+    const onStop = () => void load();
+    window.addEventListener('kaal:emergency-stop', onStop);
+    return () => window.removeEventListener('kaal:emergency-stop', onStop);
+  }, [load]);
+
   const filteredExec = useMemo(() => {
     const q = query.trim().toLowerCase();
     return executions.filter((row) => {
@@ -50,11 +75,12 @@ export function ActivityView({ notify }: ViewProps) {
   const filteredAudit = useMemo(() => {
     const q = query.trim().toLowerCase();
     return audit.filter((row) => {
-      if (failuresOnly && row.outcome === 'ok') return false;
+      if (failuresOnly && classifyOutcome(row.outcome) !== 'fail') return false;
       if (!q) return true;
       return (
         row.action.toLowerCase().includes(q) ||
         row.category.toLowerCase().includes(q) ||
+        row.outcome.toLowerCase().includes(q) ||
         (row.detail?.toLowerCase().includes(q) ?? false)
       );
     });
@@ -83,7 +109,9 @@ export function ActivityView({ notify }: ViewProps) {
   }
 
   const okExec = executions.filter((r) => r.success).length;
-  const failTotal = executions.filter((r) => !r.success).length + audit.filter((r) => r.outcome !== 'ok').length;
+  const failTotal =
+    executions.filter((r) => !r.success).length +
+    audit.filter((r) => classifyOutcome(r.outcome) === 'fail').length;
 
   return (
     <div className="stack">
@@ -230,22 +258,31 @@ export function ActivityView({ notify }: ViewProps) {
               </Empty>
             ) : (
               <div className="timeline connected">
-                {filteredAudit.map((row) => (
-                  <div className="tl-item" key={row.id}>
-                    <div className={`tl-dot ${row.outcome === 'ok' ? 'ok' : 'fail'}`}>
-                      <Icon name={row.outcome === 'ok' ? 'check' : 'x'} size={11} />
-                    </div>
-                    <div>
-                      <div className="tl-title">{row.action}</div>
-                      <div className="tl-body">
-                        <span className="chip mono">{row.category}</span>{' '}
-                        {row.target ? `target ${row.target} · ` : ''}
-                        {row.detail ?? row.outcome}
-                        <div className="dim">{formatTime(row.createdAt)}</div>
+                {filteredAudit.map((row) => {
+                  const kind = classifyOutcome(row.outcome);
+                  const dotClass = kind === 'ok' ? 'ok' : kind === 'fail' ? 'fail' : 'warn';
+                  const iconName = kind === 'ok' ? 'check' : kind === 'fail' ? 'x' : 'alert';
+                  const badgeTone = kind === 'ok' ? 'green' : kind === 'fail' ? 'red' : 'amber';
+                  return (
+                    <div className="tl-item" key={row.id}>
+                      <div className={`tl-dot ${dotClass}`}>
+                        <Icon name={iconName} size={11} />
+                      </div>
+                      <div className="grow" style={{ minWidth: 0 }}>
+                        <div className="row between" style={{ gap: 8 }}>
+                          <div className="tl-title">{row.action}</div>
+                          <Badge tone={badgeTone}>{row.outcome}</Badge>
+                        </div>
+                        <div className="tl-body">
+                          <span className="chip mono">{row.category}</span>{' '}
+                          {row.target ? `target ${row.target} · ` : ''}
+                          {row.detail ?? row.outcome}
+                          <div className="dim">{formatTime(row.createdAt)}</div>
+                        </div>
                       </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </Panel>

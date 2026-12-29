@@ -571,9 +571,8 @@ export function SettingsView({
               >
                 <option value="automatic">Automatic (capability + cost)</option>
                 <option value="manual">Manual (default model)</option>
-                <option value="cheapest">Cheapest capable</option>
-                <option value="fastest">Fastest capable</option>
-                <option value="best">Best quality</option>
+                <option value="economy">Economy (lowest cost)</option>
+                <option value="quality">Quality (best model)</option>
               </select>
             </Field>
             <Field label="Default model">

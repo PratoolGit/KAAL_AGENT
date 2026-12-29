@@ -13,13 +13,19 @@ interface PermissionRow {
   note: string | null;
 }
 
-const CATEGORIES = [
-  'screenshot',
-  'read_only',
-  'file_modify',
-  'app_launch',
-  'input_control',
-  'admin',
+const CATEGORIES: { key: string; label: string }[] = [
+  { key: 'read_only', label: 'Read only' },
+  { key: 'screenshot', label: 'Screenshot' },
+  { key: 'file_modify', label: 'File modify' },
+  { key: 'app_launch', label: 'App launch' },
+  { key: 'input_control', label: 'Input control' },
+  { key: 'shell', label: 'Shell' },
+  { key: 'network', label: 'Network' },
+  { key: 'browser', label: 'Browser' },
+  { key: 'mcp', label: 'MCP' },
+  { key: 'voice', label: 'Voice' },
+  { key: 'secret_access', label: 'Secret access' },
+  { key: 'admin', label: 'Admin' },
 ];
 
 const AUTONOMY_LABELS = ['Observe', 'Ask', 'Assist', 'Trusted'];
@@ -287,7 +293,11 @@ export function AgentsView({ boot, refresh, notify, navigate }: ViewProps) {
         </div>
       </Panel>
 
-      <Panel title="Permission rules" subtitle="Per-category decisions, enforced directly in the Rust core" tight>
+      <Panel
+        title="Permission rules"
+        subtitle="Per-category decisions enforced in the Rust core. Runtime changes apply immediately in memory and reset on restart."
+        tight
+      >
         <TableWrap label="Permission rules">
           <table className="table">
             <thead>
@@ -298,12 +308,15 @@ export function AgentsView({ boot, refresh, notify, navigate }: ViewProps) {
               </tr>
             </thead>
             <tbody>
-              {CATEGORIES.map((category) => {
+              {CATEGORIES.map(({ key: category, label }) => {
                 const rule = rules.find((row) => row.category === category && row.pattern === '*');
                 const currentDecision = rule?.decision ?? 'ask';
                 return (
                   <tr key={category}>
-                    <td className="mono">{category.replace(/_/g, ' ')}</td>
+                    <td>
+                      <div className="list-title">{label}</div>
+                      <div className="list-meta mono">{category}</div>
+                    </td>
                     <td>
                       <Badge
                         tone={
@@ -319,7 +332,7 @@ export function AgentsView({ boot, refresh, notify, navigate }: ViewProps) {
                     </td>
                     <td>
                       <div className="row" style={{ justifyContent: 'flex-end' }}>
-                        <div className="segmented" role="group" aria-label={`Policy for ${category.replace(/_/g, ' ')}`}>
+                        <div className="segmented" role="group" aria-label={`Policy for ${label}`}>
                           {['allow', 'ask', 'deny'].map((decision) => (
                             <button
                               key={decision}

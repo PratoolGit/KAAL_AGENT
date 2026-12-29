@@ -215,6 +215,7 @@ export function ChatView({
   const [deleting, setDeleting] = useState(false);
 
   const abort = useRef<AbortController | null>(null);
+  const activeTaskId = useRef<string | null>(null);
   const playback = useVoicePlayback();
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const fileInput = useRef<HTMLInputElement | null>(null);
@@ -388,6 +389,7 @@ export function ChatView({
       ]);
       const controller = new AbortController();
       abort.current = controller;
+      activeTaskId.current = null;
       let conversationId = activeId;
       try {
         await streamChat(
@@ -399,6 +401,9 @@ export function ChatView({
             agent: agent === 'assistant' ? undefined : agent,
           },
           (event) => {
+            if (event.taskId) {
+              activeTaskId.current = event.taskId;
+            }
             switch (event.type) {
               case 'meta':
                 conversationId = event.conversationId ?? conversationId;
@@ -482,6 +487,7 @@ export function ChatView({
       } finally {
         setBusy(false);
         abort.current = null;
+        activeTaskId.current = null;
       }
     },
     [activeId, agent, attachment, boot.settings.voice.autoSpeak, busy, draft, loadConversations, mode, model, notify, refresh, speak],
@@ -489,6 +495,13 @@ export function ChatView({
 
   const stop = () => {
     abort.current?.abort();
+    const taskId = activeTaskId.current;
+    activeTaskId.current = null;
+    if (taskId) {
+      void api.post(`/tasks/${taskId}/cancel`).catch(() => undefined);
+    } else {
+      void api.post('/stop').catch(() => undefined);
+    }
     setBusy(false);
     if (pending?.text) {
       setMessages((current) => [
@@ -905,6 +918,14 @@ export function ChatView({
                           </Badge>
                         </div>
                         <div className="small muted">{pending.approval.summary}</div>
+                        {pending.approval.actionHash && (
+                          <span
+                            className="approval-hash"
+                            title={`Action hash: ${pending.approval.actionHash}`}
+                          >
+                            hash: {pending.approval.actionHash.slice(0, 12)}…
+                          </span>
+                        )}
                         <pre className="approval-card-args mono">
                           {JSON.stringify(pending.approval.arguments, null, 2)}
                         </pre>
@@ -913,7 +934,11 @@ export function ChatView({
                             type="button"
                             className="btn small"
                             onClick={async () => {
-                              await decideApproval(pending.approval!.id, 'deny');
+                              await decideApproval(
+                                pending.approval!.id,
+                                'deny',
+                                pending.approval!.actionHash,
+                              );
                               setPending(null);
                             }}
                           >
@@ -923,7 +948,11 @@ export function ChatView({
                             type="button"
                             className="btn primary small"
                             onClick={async () => {
-                              await decideApproval(pending.approval!.id, 'approve');
+                              await decideApproval(
+                                pending.approval!.id,
+                                'approve',
+                                pending.approval!.actionHash,
+                              );
                               setPending(null);
                             }}
                           >

@@ -7,6 +7,7 @@ export interface CommandItem {
   group: string;
   hint?: string;
   icon: string;
+  danger?: boolean;
   run: () => void;
 }
 
@@ -122,7 +123,7 @@ export function CommandPalette({
                     type="button"
                     role="option"
                     aria-selected={idx === selected}
-                    className={`cmdk-item ${idx === selected ? 'selected' : ''}`}
+                    className={`cmdk-item ${idx === selected ? 'selected' : ''} ${item.danger ? 'danger' : ''}`}
                     onMouseEnter={() => setSelected(idx)}
                     onClick={() => {
                       onClose();

@@ -70,6 +70,8 @@ function makeViewProps(overrides: Partial<ViewProps> = {}): ViewProps {
     setThemeMode: vi.fn(),
     approvals: [],
     decideApproval: vi.fn(async () => undefined),
+    onEmergencyStop: vi.fn(async () => undefined),
+    stopping: false,
     initialConversationId: null,
     initialChatPrompt: null,
     initialChatMode: null,

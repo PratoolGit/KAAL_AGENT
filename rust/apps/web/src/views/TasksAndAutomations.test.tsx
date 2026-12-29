@@ -71,6 +71,8 @@ function makeViewProps(overrides: Partial<ViewProps> = {}): ViewProps {
     setThemeMode: vi.fn(),
     approvals: [],
     decideApproval: vi.fn(async () => undefined),
+    onEmergencyStop: vi.fn(async () => undefined),
+    stopping: false,
     initialConversationId: null,
     initialChatPrompt: null,
     initialChatMode: null,
@@ -95,10 +97,11 @@ describe('TasksView filtering', () => {
     vi.unstubAllGlobals();
   });
 
-  it('groups planning/pending under Active and cancelled under Failed / Stopped', async () => {
+  it('groups planning/pending/verifying under Active and cancelled under Failed / Stopped', async () => {
     const now = new Date().toISOString();
     const tasks: TaskRow[] = [
       { id: 't1', objective: 'Pending research job', mode: 'execute', status: 'pending', createdAt: now, updatedAt: now, error: null },
+      { id: 't1b', objective: 'Verifying draft job', mode: 'execute', status: 'verifying', createdAt: now, updatedAt: now, error: null },
       { id: 't2', objective: 'Cancelled migration job', mode: 'execute', status: 'cancelled', createdAt: now, updatedAt: now, error: null },
       { id: 't3', objective: 'Done summary job', mode: 'execute', status: 'completed', createdAt: now, updatedAt: now, error: null },
     ];
@@ -116,13 +119,51 @@ describe('TasksView filtering', () => {
 
     const historyPanel = screen.getByText('Task history').closest('section')!;
 
-    fireEvent.click(screen.getByRole('button', { name: /Active\s*1/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Active\s*2/ }));
     expect(within(historyPanel).getByText('Pending research job')).toBeInTheDocument();
+    expect(within(historyPanel).getByText('Verifying draft job')).toBeInTheDocument();
     expect(within(historyPanel).queryByText('Cancelled migration job')).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: /Failed \/ Stopped\s*1/ }));
     expect(within(historyPanel).getByText('Cancelled migration job')).toBeInTheDocument();
     expect(within(historyPanel).queryByText('Pending research job')).not.toBeInTheDocument();
+  });
+
+  it('renders step.result and marks step.status === succeeded as completed', async () => {
+    const now = new Date().toISOString();
+    const tasks: TaskRow[] = [
+      { id: 't1', objective: 'Check inbox', mode: 'execute', status: 'completed', createdAt: now, updatedAt: now, error: null },
+    ];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/api/tasks/t1')) {
+          return jsonResponse({
+            steps: [
+              {
+                id: 's1',
+                taskId: 't1',
+                index: 0,
+                title: 'Fetch messages',
+                tool: 'gmail.list',
+                status: 'succeeded',
+                result: 'Fetched 3 unread emails',
+                error: null,
+                startedAt: now,
+                finishedAt: now,
+              },
+            ],
+          });
+        }
+        return jsonResponse({ tasks });
+      }),
+    );
+
+    const { container } = render(<TasksView {...makeViewProps()} />);
+    expect(await screen.findByText(/Fetched 3 unread emails/)).toBeInTheDocument();
+    expect(container.querySelector('.tl-dot.ok')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Copy step 1 result' })).toBeInTheDocument();
   });
 });
 

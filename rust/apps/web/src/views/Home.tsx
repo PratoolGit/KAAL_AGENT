@@ -93,7 +93,7 @@ export function HomeView({
 
   const { providers, settings } = boot;
   const ready = providers.length > 0;
-  const activeTasks = tasks.filter((t) => ['running', 'planning', 'pending', 'awaiting_approval'].includes(t.status));
+  const activeTasks = tasks.filter((t) => ['running', 'planning', 'pending', 'verifying', 'awaiting_approval'].includes(t.status));
   const connected = integrations.filter((row) => row.connected);
   const scheduled = automations.filter((job) => job.enabled);
 
@@ -242,22 +242,32 @@ export function HomeView({
         {approvals.length > 0 && (
           <div className="approval-card" style={{ maxWidth: 720 }}>
             <div className="row between" style={{ flexWrap: 'wrap', gap: 10 }}>
-              <div className="row" style={{ gap: 8 }}>
-                <Icon name="alert" size={15} />
-                <span className="approval-card-title">
-                  {approvals.length} action{approvals.length === 1 ? '' : 's'} waiting for approval
-                </span>
+              <div className="stack" style={{ gap: 4 }}>
+                <div className="row" style={{ gap: 8 }}>
+                  <Icon name="alert" size={15} />
+                  <span className="approval-card-title">
+                    {approvals.length} action{approvals.length === 1 ? '' : 's'} waiting for approval
+                  </span>
+                </div>
+                {approvals[0]!.actionHash && (
+                  <span
+                    className="approval-hash"
+                    title={`Action hash: ${approvals[0]!.actionHash}`}
+                  >
+                    hash: {approvals[0]!.actionHash.slice(0, 12)}…
+                  </span>
+                )}
               </div>
               <div className="row" style={{ gap: 6 }}>
                 <button
                   className="btn small"
-                  onClick={() => void decideApproval(approvals[0]!.id, 'deny')}
+                  onClick={() => void decideApproval(approvals[0]!.id, 'deny', approvals[0]!.actionHash)}
                 >
                   Deny
                 </button>
                 <button
                   className="btn primary small"
-                  onClick={() => void decideApproval(approvals[0]!.id, 'approve')}
+                  onClick={() => void decideApproval(approvals[0]!.id, 'approve', approvals[0]!.actionHash)}
                 >
                   Approve {approvals[0]!.tool}
                 </button>

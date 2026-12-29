@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../api';
+import type { BackendVoiceCapabilities } from '../types';
 import type { ViewProps } from '../App';
 import { Badge, Panel } from '../components/ui';
 import { KaalOrb } from '../components/KaalOrb';
@@ -26,15 +27,7 @@ interface Turn {
 }
 
 interface BackendVoiceStatus {
-  capabilities: {
-    free_stt: boolean;
-    free_tts: boolean;
-    stt_provider: string;
-    tts_provider: string;
-    note: string;
-    local: { available: boolean; detail: string; binary: string | null; model: string | null };
-    providers: { id: string; label: string; available: boolean; detail: string; free: boolean }[];
-  };
+  capabilities: BackendVoiceCapabilities;
   localTts?: { available: boolean; engine: string | null; detail: string };
   openaiKey: boolean;
 }

@@ -4,6 +4,7 @@ export type NavKey =
   | 'live'
   | 'tasks'
   | 'agents'
+  | 'computer'
   | 'memory'
   | 'integrations'
   | 'mcp'
@@ -57,7 +58,7 @@ export interface ProviderKindRow {
 export interface Settings {
   theme: string;
   defaultModel: string | null;
-  routingMode: 'automatic' | 'manual' | 'cheapest' | 'fastest' | 'best';
+  routingMode: 'automatic' | 'manual' | 'economy' | 'quality';
   agentMode: 'ask' | 'plan' | 'execute' | 'autonomous';
   autonomyLevel: number;
   onboardingComplete: boolean;
@@ -165,7 +166,7 @@ export interface TaskStep {
   title: string;
   tool: string | null;
   status: string;
-  output: string | null;
+  result: string | null;
   error: string | null;
   startedAt: string | null;
   finishedAt: string | null;
@@ -374,3 +375,58 @@ export interface ApprovalRow {
   decidedAt: string | null;
 }
 
+/** One speech provider reported by the Rust core (camelCase). */
+export interface VoiceProviderInfo {
+  id: string;
+  name: string;
+  kind: string;
+  requiresKey: boolean;
+  available: boolean;
+  origin: string;
+  detail: string;
+}
+
+/** Voice capabilities returned by GET /api/voice/status (camelCase). */
+export interface BackendVoiceCapabilities {
+  providers: VoiceProviderInfo[];
+  freeStt: boolean;
+  freeTts: boolean;
+  local: { available: boolean; detail: string; binary: string | null; model: string | null };
+  sttProvider: string;
+  ttsProvider: string;
+  note: string;
+}
+
+export interface ComputerTool {
+  name: string;
+  risk: string;
+  requiresApproval: boolean;
+}
+
+export interface ComputerStatus {
+  platform: string;
+  available: boolean;
+  backend: string;
+  tools: ComputerTool[];
+}
+
+export interface ComputerWindow {
+  handle: number;
+  title: string;
+  className: string;
+  processId: number;
+  visible: boolean;
+}
+
+export interface ComputerScreenshot {
+  width: number;
+  height: number;
+  dataUrl: string;
+  capturedAt: string;
+}
+
+export interface EmergencyStopResponse {
+  stopped: boolean;
+  cancelledRuns: number;
+  stoppedMcpServers: number;
+}

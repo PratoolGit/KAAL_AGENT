@@ -22,11 +22,11 @@ const tone = (status: string): Tone =>
     ? 'green'
     : status === 'failed' || status === 'cancelled'
       ? 'red'
-      : status === 'running' || status === 'planning'
+      : status === 'running' || status === 'planning' || status === 'verifying'
         ? 'cyan'
         : 'amber';
 
-const ACTIVE_STATUSES = new Set(['running', 'planning', 'pending']);
+const ACTIVE_STATUSES = new Set(['running', 'planning', 'pending', 'verifying']);
 const FILTERS = ['all', 'running', 'awaiting_approval', 'completed', 'failed', 'cancelled'] as const;
 type FilterKey = (typeof FILTERS)[number] | 'issues';
 
@@ -86,6 +86,15 @@ export function TasksView({ notify, approvals, decideApproval, startChatWithProm
     }, 4000);
     return () => window.clearInterval(timer);
   }, [tasks, selected, loadTasks, loadSteps]);
+
+  useEffect(() => {
+    const onStop = () => {
+      void loadTasks().catch(() => undefined);
+      if (selected) void loadSteps(selected.id);
+    };
+    window.addEventListener('kaal:emergency-stop', onStop);
+    return () => window.removeEventListener('kaal:emergency-stop', onStop);
+  }, [selected, loadTasks, loadSteps]);
 
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -316,6 +325,11 @@ export function TasksView({ notify, approvals, decideApproval, startChatWithProm
                     <Badge tone={riskTone(item.risk)}>{item.risk}</Badge>
                   </div>
                   <div className="small muted">{item.summary}</div>
+                  {item.actionHash && (
+                    <span className="approval-hash" title={`Action hash: ${item.actionHash}`}>
+                      hash: {item.actionHash.slice(0, 12)}…
+                    </span>
+                  )}
                   <pre className="approval-card-args mono">
                     {JSON.stringify(item.arguments, null, 2)}
                   </pre>
@@ -323,14 +337,14 @@ export function TasksView({ notify, approvals, decideApproval, startChatWithProm
                     <button
                       type="button"
                       className="btn small"
-                      onClick={() => void decideApproval(item.id, 'deny')}
+                      onClick={() => void decideApproval(item.id, 'deny', item.actionHash)}
                     >
                       Deny
                     </button>
                     <button
                       type="button"
                       className="btn primary small"
-                      onClick={() => void decideApproval(item.id, 'approve')}
+                      onClick={() => void decideApproval(item.id, 'approve', item.actionHash)}
                     >
                       Approve
                     </button>
@@ -340,21 +354,17 @@ export function TasksView({ notify, approvals, decideApproval, startChatWithProm
               <div className="timeline connected">
                 {steps.length === 0 && <div className="hint">No steps recorded for this task.</div>}
                 {steps.map((step) => {
-                  const detail = step.error ?? step.output ?? step.status;
+                  const detail = step.error ?? step.result ?? step.status;
+                  const isOk = step.status === 'succeeded';
+                  const isFail = step.status === 'failed' || step.status === 'cancelled';
                   return (
                     <div className="tl-item" key={step.id}>
                       <div
-                        className={`tl-dot ${
-                          step.status === 'completed'
-                            ? 'ok'
-                            : step.status === 'failed'
-                              ? 'fail'
-                              : 'run'
-                        }`}
+                        className={`tl-dot ${isOk ? 'ok' : isFail ? 'fail' : 'run'}`}
                       >
-                        {step.status === 'completed' ? (
+                        {isOk ? (
                           <Icon name="check" size={11} />
-                        ) : step.status === 'failed' ? (
+                        ) : isFail ? (
                           <Icon name="x" size={11} />
                         ) : (
                           <Icon name="play" size={10} />
@@ -365,13 +375,13 @@ export function TasksView({ notify, approvals, decideApproval, startChatWithProm
                           <div className="tl-title">
                             {step.index + 1}. {step.title}
                           </div>
-                          {(step.error || step.output) && (
+                          {(step.error || step.result) && (
                             <button
                               type="button"
                               className="icon-btn"
                               style={{ width: 22, height: 22 }}
-                              aria-label={`Copy step ${step.index + 1} output`}
-                              title="Copy output"
+                              aria-label={`Copy step ${step.index + 1} result`}
+                              title="Copy result"
                               onClick={() => void copyText(detail)}
                             >
                               <Icon name="copy" size={11} />
