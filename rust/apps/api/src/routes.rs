@@ -184,6 +184,15 @@ pub fn router_with_dist(state: Arc<AppState>, dist: std::path::PathBuf) -> Route
         .route("/approvals", get(list_approvals))
         .route("/approvals/{id}", post(decide_approval))
         .route("/stop", post(emergency_stop))
+        .route("/system1/route", post(system1_route))
+        .route("/agent/steer", post(agent_steer))
+        .route("/agent/pause", post(agent_pause))
+        .route("/agent/resume", post(agent_resume))
+        .route("/agent/takeover", post(agent_takeover))
+        .route("/agent/status", get(agent_status))
+        .route("/browser/status", get(browser_status))
+        .route("/browser/open", post(browser_open))
+        .route("/browser/close", post(browser_close))
         .route("/updates/check", post(check_updates))
         .route("/events", get(events))
         .route_layer(middleware::from_fn_with_state(state.clone(), authorize))
@@ -793,7 +802,8 @@ async fn chat(
                 state_clone.memory.clone(),
                 Arc::new(events),
                 agent_config,
-            );
+            )
+            .with_steering(state_clone.steering.clone());
             let approvals: Box<dyn ApprovalHandler> = if settings.autonomy_level >= 3 {
                 Box::new(kaal_agent::AutoApprove)
             } else {
@@ -2930,6 +2940,174 @@ async fn decide_approval(
         "error": error,
     }))
     .into_response()
+}
+
+// ---------------------------------------------------------------------------
+// System 1 routing, live steering, and controlled browser
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct System1RouteBody {
+    input: String,
+}
+
+async fn system1_route(Json(body): Json<System1RouteBody>) -> ApiResult {
+    match kaal_agent::system1::route_command(&body.input) {
+        kaal_agent::system1::RouteDecision::Fast {
+            intent,
+            confidence,
+            reason,
+        } => Ok(Json(json!({
+            "decision": "fast",
+            "intent": intent,
+            "confidence": confidence,
+            "reason": reason,
+        }))),
+        kaal_agent::system1::RouteDecision::Escalate { reason } => Ok(Json(json!({
+            "decision": "escalate",
+            "intent": Value::Null,
+            "confidence": Value::Null,
+            "reason": reason,
+        }))),
+    }
+}
+
+#[derive(Deserialize)]
+struct SteerBody {
+    note: String,
+}
+
+async fn agent_steer(State(state): State<Arc<AppState>>, Json(body): Json<SteerBody>) -> ApiResult {
+    let note = body.note.trim();
+    if note.is_empty() {
+        return Err(KaalError::InvalidInput("steering note cannot be empty".into()).into());
+    }
+    state.steering.push_steering(note);
+    state
+        .audit
+        .record(kaal_security::audit::entry(
+            "agent.steer",
+            kaal_core::PermissionCategory::Admin,
+            None,
+            "queued",
+            Some(format!("len={}", note.len())),
+        ))
+        .await;
+    Ok(Json(json!({ "queued": true })))
+}
+
+async fn agent_pause(State(state): State<Arc<AppState>>) -> ApiResult {
+    state.steering.pause();
+    let takeover = state.steering.takeover_requested();
+    state
+        .audit
+        .record(kaal_security::audit::entry(
+            "agent.pause",
+            kaal_core::PermissionCategory::Admin,
+            None,
+            "paused",
+            None,
+        ))
+        .await;
+    Ok(Json(json!({ "paused": true, "takeover": takeover })))
+}
+
+async fn agent_resume(State(state): State<Arc<AppState>>) -> ApiResult {
+    state.steering.clear_takeover();
+    state.steering.resume();
+    state
+        .audit
+        .record(kaal_security::audit::entry(
+            "agent.resume",
+            kaal_core::PermissionCategory::Admin,
+            None,
+            "resumed",
+            None,
+        ))
+        .await;
+    Ok(Json(json!({ "paused": false, "takeover": false })))
+}
+
+async fn agent_takeover(State(state): State<Arc<AppState>>) -> ApiResult {
+    state.steering.request_takeover();
+    state.steering.pause();
+    state
+        .audit
+        .record(kaal_security::audit::entry(
+            "agent.takeover",
+            kaal_core::PermissionCategory::Admin,
+            None,
+            "takeover",
+            None,
+        ))
+        .await;
+    Ok(Json(json!({ "paused": true, "takeover": true })))
+}
+
+async fn agent_status(State(state): State<Arc<AppState>>) -> ApiResult {
+    Ok(Json(json!({
+        "paused": state.steering.is_paused(),
+        "takeover": state.steering.takeover_requested(),
+        "activeRuns": state.active_run_count(),
+    })))
+}
+
+async fn browser_status(State(state): State<Arc<AppState>>) -> ApiResult {
+    let chrome_path = kaal_browser::find_chrome();
+    let debug_port = *state.browser_debug_port.read();
+    Ok(Json(json!({
+        "chromePath": chrome_path.as_ref().map(|p| p.display().to_string()),
+        "chromeFound": chrome_path.is_some(),
+        "active": debug_port.is_some(),
+        "debugPort": debug_port,
+    })))
+}
+
+#[derive(Deserialize)]
+struct BrowserOpenBody {
+    url: String,
+}
+
+async fn browser_open(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<BrowserOpenBody>,
+) -> ApiResult {
+    let url = body.url.trim();
+    kaal_browser::validate_url(url)?;
+    let verdict = state.policy.read().evaluate_tool(
+        "browser.open",
+        kaal_core::PermissionCategory::Browser,
+        kaal_core::RiskLevel::High,
+        &json!({ "url": url }),
+    );
+    match verdict {
+        kaal_security::Verdict::Allow { .. } => {}
+        kaal_security::Verdict::Ask { reason, .. } | kaal_security::Verdict::Deny { reason } => {
+            return Err(KaalError::PermissionDenied(format!(
+                "browser navigation requires approval or is denied: {reason}"
+            ))
+            .into());
+        }
+    }
+    let session = state.browser.session().await?;
+    *state.browser_debug_port.write() = Some(session.config.debug_port);
+    let page = session.navigate(url).await?;
+    let snapshot =
+        kaal_browser::fence_page_snapshot(&page.url, &format!("{}\n\n{}", page.title, page.text));
+    let consequential = kaal_browser::is_consequential_action("navigate", &page.title)
+        || kaal_browser::is_consequential_action("navigate", &page.url);
+    Ok(Json(json!({
+        "title": page.title,
+        "url": page.url,
+        "snapshot": snapshot,
+        "consequential": consequential,
+    })))
+}
+
+async fn browser_close(State(state): State<Arc<AppState>>) -> ApiResult {
+    state.browser.close().await;
+    *state.browser_debug_port.write() = None;
+    Ok(Json(json!({ "closed": true })))
 }
 
 async fn check_updates(State(state): State<Arc<AppState>>) -> ApiResult {

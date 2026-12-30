@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, hasToken } from './api';
-import type { ActivityRow, ApprovalRow, Bootstrap, EmergencyStopResponse, NavKey } from './types';
+import type { ActivityRow, ApprovalRow, Bootstrap, EmergencyStopResponse, NavKey, TaskRow } from './types';
 import { Icon } from './icons';
 import { Badge, ErrorBoundary, Spinner, formatTime, riskTone, useFocusTrap } from './components/ui';
 import { Wizard } from './components/Wizard';
 import { CommandPalette, type CommandItem } from './components/CommandPalette';
+import { CompanionOverlay } from './components/CompanionOverlay';
 import {
   THEME_CONCEPTS,
   applyTheme,
@@ -19,6 +20,7 @@ import { LiveView } from './views/Live';
 import { TasksView } from './views/Tasks';
 import { AgentsView } from './views/Agents';
 import { ComputerView } from './views/Computer';
+import { BrowserView } from './views/Browser';
 import { MemoryView } from './views/Memory';
 import { IntegrationsView } from './views/Integrations';
 import { McpView } from './views/Mcp';
@@ -65,6 +67,7 @@ const NAV: NavEntry[] = [
   { key: 'tasks', label: 'Tasks', icon: 'tasks', title: 'Tasks', sub: 'Every agent run with its steps and approvals', group: 'Workspace' },
   { key: 'agents', label: 'Agents', icon: 'agents', title: 'Agents', sub: 'Autonomy, specialized roles and permissions', group: 'Workspace' },
   { key: 'computer', label: 'Computer Use', icon: 'terminal', title: 'Computer Use', sub: 'Desktop automation status, windows and screenshots', group: 'Workspace' },
+  { key: 'browser', label: 'Browser', icon: 'globe', title: 'Browser', sub: 'Managed browser profile and fenced page snapshots', group: 'Workspace' },
   { key: 'memory', label: 'Memory', icon: 'memory', title: 'Memory', sub: 'What KAAL remembers about you', group: 'Workspace' },
   { key: 'integrations', label: 'Integrations', icon: 'integrations', title: 'Integrations', sub: 'Connect the services you already use', group: 'Workspace' },
   { key: 'mcp', label: 'MCP', icon: 'mcp', title: 'MCP', sub: 'Model Context Protocol servers', group: 'Workspace' },
@@ -93,6 +96,14 @@ export default function App() {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [approvals, setApprovals] = useState<ApprovalRow[]>([]);
   const [recentActivity, setRecentActivity] = useState<ActivityRow[]>([]);
+  const [companionTasks, setCompanionTasks] = useState<TaskRow[]>([]);
+  const [companionOpen, setCompanionOpen] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('kaal.companion.open') === '1';
+    } catch {
+      return false;
+    }
+  });
   const [stopping, setStopping] = useState(false);
   const [initialConversationId, setInitialConversationId] = useState<string | null>(null);
   const [initialChatPrompt, setInitialChatPrompt] = useState<string | null>(null);
@@ -121,6 +132,18 @@ export default function App() {
       const next = !cur;
       try {
         localStorage.setItem('kaal.sidebar.collapsed', next ? '1' : '0');
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+  }, []);
+
+  const toggleCompanion = useCallback(() => {
+    setCompanionOpen((cur) => {
+      const next = !cur;
+      try {
+        localStorage.setItem('kaal.companion.open', next ? '1' : '0');
       } catch {
         /* ignore */
       }
@@ -255,6 +278,20 @@ export default function App() {
     void refreshApprovals();
   }, [drawerOpen, boot, refreshApprovals]);
 
+  // Poll tasks while the floating Companion overlay is open.
+  useEffect(() => {
+    if (!companionOpen || !boot) return;
+    const load = () => {
+      void api
+        .get<{ tasks: TaskRow[] }>('/tasks')
+        .then((data) => setCompanionTasks(data.tasks ?? []))
+        .catch(() => undefined);
+    };
+    load();
+    const timer = window.setInterval(load, 8000);
+    return () => window.clearInterval(timer);
+  }, [companionOpen, boot]);
+
   // Global shortcuts: Ctrl/Cmd+Shift+Escape for emergency stop, Ctrl/Cmd+K for command palette, Ctrl/Cmd+B for sidebar, Ctrl/Cmd+N for new chat.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -367,6 +404,14 @@ export default function App() {
         run: () => setDrawerOpen(true),
       },
       {
+        id: 'action-companion',
+        label: companionOpen ? 'Hide KAAL Companion' : 'Show KAAL Companion',
+        group: 'Actions',
+        hint: 'Toggle floating agent control overlay',
+        icon: 'sparkles',
+        run: () => toggleCompanion(),
+      },
+      {
         id: 'action-mode-toggle',
         label: `Switch to ${themeMode === 'dark' ? 'Light' : 'Dark'} mode`,
         group: 'Appearance',
@@ -383,7 +428,7 @@ export default function App() {
       })),
     ];
     return [...actions, ...navCmds];
-  }, [approvals.length, navigate, setThemeConcept, setThemeMode, startChatWithPrompt, themeMode, triggerEmergencyStop]);
+  }, [approvals.length, companionOpen, navigate, setThemeConcept, setThemeMode, startChatWithPrompt, themeMode, toggleCompanion, triggerEmergencyStop]);
 
   const viewProps = useMemo<ViewProps | null>(() => {
     if (!boot) return null;
@@ -635,6 +680,15 @@ export default function App() {
               <kbd className="kbd">Ctrl K</kbd>
             </button>
             <button
+              className={`icon-btn ${companionOpen ? 'active' : ''}`}
+              onClick={toggleCompanion}
+              aria-pressed={companionOpen}
+              aria-label="Toggle KAAL Companion"
+              title={companionOpen ? 'Hide KAAL Companion' : 'Show KAAL Companion'}
+            >
+              <Icon name="sparkles" size={15} />
+            </button>
+            <button
               className="icon-btn topbar-bell"
               onClick={() => setDrawerOpen(true)}
               aria-label="Notifications and approvals"
@@ -685,6 +739,7 @@ export default function App() {
             {view === 'tasks' && <TasksView {...viewProps} />}
             {view === 'agents' && <AgentsView {...viewProps} />}
             {view === 'computer' && <ComputerView {...viewProps} />}
+            {view === 'browser' && <BrowserView {...viewProps} />}
             {view === 'memory' && <MemoryView {...viewProps} />}
             {view === 'integrations' && <IntegrationsView {...viewProps} />}
             {view === 'mcp' && <McpView {...viewProps} />}
@@ -713,6 +768,17 @@ export default function App() {
         items={commandItems}
         onClose={() => setPaletteOpen(false)}
       />
+
+      {companionOpen && (
+        <CompanionOverlay
+          approvals={approvals}
+          tasks={companionTasks}
+          stopping={stopping}
+          onEmergencyStop={triggerEmergencyStop}
+          onClose={toggleCompanion}
+          notify={notify}
+        />
+      )}
 
       {drawerOpen && (
         <div className="drawer-overlay" onClick={() => setDrawerOpen(false)} role="presentation">

@@ -5,6 +5,7 @@ export type NavKey =
   | 'tasks'
   | 'agents'
   | 'computer'
+  | 'browser'
   | 'memory'
   | 'integrations'
   | 'mcp'
@@ -430,3 +431,31 @@ export interface EmergencyStopResponse {
   cancelledRuns: number;
   stoppedMcpServers: number;
 }
+
+export interface AgentControlStatus {
+  paused: boolean;
+  takeover: boolean;
+  activeRuns: number;
+}
+
+export interface BrowserStatus {
+  chromePath: string | null;
+  chromeFound: boolean;
+  active: boolean;
+  debugPort: number | null;
+}
+
+export interface BrowserOpenResult {
+  title: string;
+  url: string;
+  snapshot: string;
+  consequential: boolean;
+}
+
+export interface System1RouteResult {
+  decision: 'fast' | 'escalate';
+  intent?: unknown;
+  confidence?: number;
+  reason: string;
+}
+

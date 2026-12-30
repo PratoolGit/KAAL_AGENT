@@ -1,0 +1,317 @@
+namespace kaal_leaf
+
+fn ascii_lower(b: u8) -> u8 {
+    if b >= 65u8 && b <= 90u8 {
+        return b + 32u8
+    }
+    b
+}
+
+fn is_ascii_ws(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 || b == 11u8 || b == 12u8
+}
+
+fn is_ascii_alnum(b: u8) -> bool {
+    let c = ascii_lower(b)
+    (c >= 97u8 && c <= 122u8) || (c >= 48u8 && c <= 57u8)
+}
+
+fn matches_ci_range(data: [u8], start: u64, end: u64, target: [u8]) -> bool {
+    let span = end - start
+    let m = target.len()
+    if span != m {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < m {
+        if ascii_lower(data[start + i]) != target[i] {
+            return false
+        }
+        i = i + 1u64
+    }
+    true
+}
+
+fn matches_exact_at(data: [u8], pos: u64, pat: [u8]) -> bool {
+    let n = data.len()
+    let m = pat.len()
+    if pos + m > n {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < m {
+        if data[pos + i] != pat[i] {
+            return false
+        }
+        i = i + 1u64
+    }
+    true
+}
+
+fn contains_byte_range(data: [u8], start: u64, end: u64, target: u8) -> bool {
+    let i: u64 = start
+    while i < end {
+        if data[i] == target {
+            return true
+        }
+        i = i + 1u64
+    }
+    false
+}
+
+fn contains_ci_word(data: [u8], start: u64, end: u64, word: [u8]) -> bool {
+    let m = word.len()
+    if m == 0u64 || end < start || m > end - start {
+        return false
+    }
+    let i: u64 = start
+    let limit = end - m + 1u64
+    while i < limit {
+        let left_ok = i == start || !is_ascii_alnum(data[i - 1u64])
+        let right_ok = (i + m == end) || !is_ascii_alnum(data[i + m])
+        if left_ok && right_ok {
+            let matched = true
+            let j: u64 = 0u64
+            while j < m {
+                if ascii_lower(data[i + j]) != word[j] {
+                    matched = false
+                    break
+                }
+                j = j + 1u64
+            }
+            if matched {
+                return true
+            }
+        }
+        i = i + 1u64
+    }
+    false
+}
+
+fn has_consequential_or_multistep(data: [u8], start: u64, end: u64) -> bool {
+    // Multi-step markers: ';', "and then", "after that"
+    if contains_byte_range(data, start, end, 59u8) {
+        return true
+    }
+    if contains_ci_word(data, start, end, "and then") {
+        return true
+    }
+    if contains_ci_word(data, start, end, "after that") {
+        return true
+    }
+    // Consequential words: delete, remove, send, email, buy, pay, format, rm
+    if contains_ci_word(data, start, end, "delete") {
+        return true
+    }
+    if contains_ci_word(data, start, end, "remove") {
+        return true
+    }
+    if contains_ci_word(data, start, end, "send") {
+        return true
+    }
+    if contains_ci_word(data, start, end, "email") {
+        return true
+    }
+    if contains_ci_word(data, start, end, "buy") {
+        return true
+    }
+    if contains_ci_word(data, start, end, "pay") {
+        return true
+    }
+    if contains_ci_word(data, start, end, "format") {
+        return true
+    }
+    if contains_ci_word(data, start, end, "rm") {
+        return true
+    }
+    false
+}
+
+// Pure System 1 deterministic command classifier over a caller-owned buffer.
+// Returns:
+//   0 = Escalate (unknown / empty / ambiguous / consequential / multi-step)
+//   1 = Stop ("stop", "cancel", "halt", "emergency stop")
+//   2 = Pause ("pause", "hold")
+//   3 = Resume ("resume", "continue")
+//   4 = TakeOver ("take over", "takeover")
+//   5 = Screenshot ("screenshot", "take a screenshot", "capture screen")
+//   6 = ListWindows ("list windows", "show windows")
+@export("kaal_leaf_system1_classify")
+pub fn kaal_leaf_system1_classify(input: [u8]) -> i32 {
+    let n = input.len()
+    if n == 0u64 {
+        return 0
+    }
+
+    // Trim leading ASCII whitespace.
+    let start: u64 = 0u64
+    while start < n && is_ascii_ws(input[start]) {
+        start = start + 1u64
+    }
+
+    // Trim trailing ASCII whitespace, '.' (46), and '!' (33).
+    let end: u64 = n
+    while end > start {
+        let c = input[end - 1u64]
+        if is_ascii_ws(c) || c == 46u8 || c == 33u8 {
+            end = end - 1u64
+        } else {
+            break
+        }
+    }
+
+    if start >= end {
+        return 0
+    }
+
+    if has_consequential_or_multistep(input, start, end) {
+        return 0
+    }
+
+    // 1 = Stop
+    if matches_ci_range(input, start, end, "stop")
+        || matches_ci_range(input, start, end, "cancel")
+        || matches_ci_range(input, start, end, "halt")
+        || matches_ci_range(input, start, end, "emergency stop")
+    {
+        return 1
+    }
+
+    // 2 = Pause
+    if matches_ci_range(input, start, end, "pause")
+        || matches_ci_range(input, start, end, "hold")
+    {
+        return 2
+    }
+
+    // 3 = Resume
+    if matches_ci_range(input, start, end, "resume")
+        || matches_ci_range(input, start, end, "continue")
+    {
+        return 3
+    }
+
+    // 4 = TakeOver
+    if matches_ci_range(input, start, end, "take over")
+        || matches_ci_range(input, start, end, "takeover")
+    {
+        return 4
+    }
+
+    // 5 = Screenshot
+    if matches_ci_range(input, start, end, "screenshot")
+        || matches_ci_range(input, start, end, "take a screenshot")
+        || matches_ci_range(input, start, end, "capture screen")
+    {
+        return 5
+    }
+
+    // 6 = ListWindows
+    if matches_ci_range(input, start, end, "list windows")
+        || matches_ci_range(input, start, end, "show windows")
+    {
+        return 6
+    }
+
+    0
+}
+
+// Fast byte-level secret prefix scanner over a caller-owned buffer.
+// Returns:
+//   0 = clean
+//   1 = "sk-"
+//   2 = "Bearer "
+//   3 = "AIza"
+//   4 = "ya29."
+//   5 = "PRIVATE KEY"
+@export("kaal_leaf_secret_scan")
+pub fn kaal_leaf_secret_scan(input: [u8]) -> i32 {
+    let n = input.len()
+    let i: u64 = 0u64
+    while i < n {
+        let c = input[i]
+        if c == 115u8 && matches_exact_at(input, i, "sk-") {
+            return 1
+        }
+        if c == 66u8 && matches_exact_at(input, i, "Bearer ") {
+            return 2
+        }
+        if c == 65u8 && matches_exact_at(input, i, "AIza") {
+            return 3
+        }
+        if c == 121u8 && matches_exact_at(input, i, "ya29.") {
+            return 4
+        }
+        if c == 80u8 && matches_exact_at(input, i, "PRIVATE KEY") {
+            return 5
+        }
+        i = i + 1u64
+    }
+    0
+}
+
+test "system1 classify basic commands" {
+    assert kaal_leaf_system1_classify("stop") == 1
+    assert kaal_leaf_system1_classify("cancel") == 1
+    assert kaal_leaf_system1_classify("halt") == 1
+    assert kaal_leaf_system1_classify("emergency stop") == 1
+
+    assert kaal_leaf_system1_classify("pause") == 2
+    assert kaal_leaf_system1_classify("hold") == 2
+
+    assert kaal_leaf_system1_classify("resume") == 3
+    assert kaal_leaf_system1_classify("continue") == 3
+
+    assert kaal_leaf_system1_classify("take over") == 4
+    assert kaal_leaf_system1_classify("takeover") == 4
+
+    assert kaal_leaf_system1_classify("screenshot") == 5
+    assert kaal_leaf_system1_classify("take a screenshot") == 5
+    assert kaal_leaf_system1_classify("capture screen") == 5
+
+    assert kaal_leaf_system1_classify("list windows") == 6
+    assert kaal_leaf_system1_classify("show windows") == 6
+}
+
+test "system1 classify normalization and empty" {
+    assert kaal_leaf_system1_classify("") == 0
+    assert kaal_leaf_system1_classify("   \t\n\r  ") == 0
+    assert kaal_leaf_system1_classify("  . ! ") == 0
+    assert kaal_leaf_system1_classify("  STOP!  ") == 1
+    assert kaal_leaf_system1_classify("\tEmergency Stop.\n") == 1
+    assert kaal_leaf_system1_classify("Pause!!!") == 2
+    assert kaal_leaf_system1_classify("  ReSuMe... ") == 3
+    assert kaal_leaf_system1_classify("TAKE OVER!") == 4
+    assert kaal_leaf_system1_classify("  Capture Screen. ") == 5
+    assert kaal_leaf_system1_classify("List Windows!") == 6
+}
+
+test "system1 classify escalates consequential and multistep" {
+    assert kaal_leaf_system1_classify("open terminal") == 0
+    assert kaal_leaf_system1_classify("stop; delete files") == 0
+    assert kaal_leaf_system1_classify("pause and then resume") == 0
+    assert kaal_leaf_system1_classify("screenshot after that stop") == 0
+    assert kaal_leaf_system1_classify("delete") == 0
+    assert kaal_leaf_system1_classify("remove item") == 0
+    assert kaal_leaf_system1_classify("send email") == 0
+    assert kaal_leaf_system1_classify("buy coffee") == 0
+    assert kaal_leaf_system1_classify("pay invoice") == 0
+    assert kaal_leaf_system1_classify("format disk") == 0
+    assert kaal_leaf_system1_classify("rm -rf /tmp/foo") == 0
+    assert kaal_leaf_system1_classify("stop and delete") == 0
+}
+
+test "secret scan detects all prefixes" {
+    assert kaal_leaf_secret_scan("") == 0
+    assert kaal_leaf_secret_scan("hello world") == 0
+    assert kaal_leaf_secret_scan("api_key=sk-abc123") == 1
+    assert kaal_leaf_secret_scan("Authorization: Bearer eyJhbGc") == 2
+    assert kaal_leaf_secret_scan("google=AIzaSyD12345") == 3
+    assert kaal_leaf_secret_scan("token=ya29.a0AfH6SM") == 4
+    assert kaal_leaf_secret_scan("-----BEGIN RSA PRIVATE KEY-----") == 5
+    assert kaal_leaf_secret_scan("sk") == 0
+    assert kaal_leaf_secret_scan("Bearer") == 0
+    assert kaal_leaf_secret_scan("AIz") == 0
+    assert kaal_leaf_secret_scan("ya29") == 0
+    assert kaal_leaf_secret_scan("PRIVATE") == 0
+}

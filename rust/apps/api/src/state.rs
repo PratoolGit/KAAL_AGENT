@@ -173,6 +173,10 @@ pub struct AppState {
     pub google: crate::google_oauth::GoogleFlows,
     /// Live task cancellation tokens keyed by TaskId.
     pub active_runs: RwLock<HashMap<kaal_core::TaskId, tokio_util::sync::CancellationToken>>,
+    /// Live mid-task steering, pause/resume, and takeover controller shared with agent runs.
+    pub steering: kaal_agent::steering::SteeringController,
+    /// Debug port of the active browser session opened via the HTTP API, if any.
+    pub browser_debug_port: RwLock<Option<u16>>,
     /// Parent cancellation token for all in-flight runs; rotated on emergency stop.
     stop_token: RwLock<tokio_util::sync::CancellationToken>,
     /// Serializes approval decisions so an approved action can execute at most once.
@@ -298,6 +302,8 @@ impl AppState {
             oauth: crate::oauth::OAuthBroker::new(),
             google: crate::google_oauth::GoogleFlows::new(),
             active_runs: RwLock::new(HashMap::new()),
+            steering: kaal_agent::steering::SteeringController::new(),
+            browser_debug_port: RwLock::new(None),
             stop_token: RwLock::new(tokio_util::sync::CancellationToken::new()),
             approval_lock: tokio::sync::Mutex::new(()),
             events,
@@ -399,6 +405,11 @@ impl AppState {
         count
     }
 
+    /// Number of currently registered live agent runs.
+    pub fn active_run_count(&self) -> usize {
+        self.active_runs.read().len()
+    }
+
     /// Start every enabled, trusted MCP server and expose its tools.
     pub async fn start_mcp_servers(&self) {
         let servers = self.db.list_mcp_servers().await.unwrap_or_default();
@@ -494,9 +505,11 @@ impl AppState {
     /// child processes, and any managed browser process) when the shell exits.
     pub async fn shutdown(&self) {
         self.cancel_all_runs();
+        self.steering.resume();
         self.scheduler.stop();
         self.stop_all_mcp_servers().await;
         self.browser.close().await;
+        *self.browser_debug_port.write() = None;
     }
 
     /// Build a provider client, surfacing a clear error when the key is missing.
