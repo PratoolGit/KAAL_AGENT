@@ -48,6 +48,16 @@ fn read_tail_lines(path: &Path, max_bytes: u64) -> Result<Vec<String>> {
 }
 
 fn read_last_hash(path: &Path) -> Result<String> {
+    let file_len = match std::fs::metadata(path) {
+        Ok(meta) => meta.len(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(GENESIS_HASH.to_string());
+        }
+        Err(e) => return Err(KaalError::Storage(e.to_string())),
+    };
+    if file_len == 0 {
+        return Ok(GENESIS_HASH.to_string());
+    }
     let lines = read_tail_lines(path, MAX_TAIL_BYTES)?;
     for line in lines.iter().rev() {
         if line.trim().is_empty() {
@@ -58,6 +68,11 @@ fn read_last_hash(path: &Path) -> Result<String> {
         if let Some(hash) = value.get("hash").and_then(Value::as_str) {
             return Ok(hash.to_string());
         }
+    }
+    if file_len > MAX_TAIL_BYTES {
+        return Err(KaalError::Storage(
+            "audit log trailing line exceeds tail buffer; refusing to reset hash chain".into(),
+        ));
     }
     Ok(GENESIS_HASH.to_string())
 }
@@ -219,6 +234,7 @@ impl AuditLog for FileAuditLog {
             writeln!(file, "{line}").map_err(|e| KaalError::Storage(e.to_string()))?;
             file.flush()
                 .map_err(|e| KaalError::Storage(e.to_string()))?;
+            let _ = file.sync_data();
             Ok(hash)
         })
         .await;
@@ -486,5 +502,28 @@ mod tests {
         assert_eq!(recent.len(), 5);
         assert_eq!(recent[0].action, "bulk.1199");
         assert_eq!(recent[4].action, "bulk.1195");
+    }
+
+    #[test]
+    fn oversized_trailing_line_does_not_reset_hash_chain() {
+        let dir = tempfile::tempdir().unwrap();
+        let path_no_nl = dir.path().join("oversized_no_nl.jsonl");
+        let big = "a".repeat((MAX_TAIL_BYTES as usize) + 128);
+        std::fs::write(
+            &path_no_nl,
+            format!(r#"{{"hash":"deadbeef","pad":"{big}"}}"#),
+        )
+        .unwrap();
+        let err = read_last_hash(&path_no_nl).unwrap_err();
+        assert!(matches!(err, KaalError::Storage(_)));
+
+        let path_with_nl = dir.path().join("oversized_with_nl.jsonl");
+        std::fs::write(
+            &path_with_nl,
+            format!("{{\"hash\":\"deadbeef\",\"pad\":\"{big}\"}}\n"),
+        )
+        .unwrap();
+        let err = read_last_hash(&path_with_nl).unwrap_err();
+        assert!(matches!(err, KaalError::Storage(_)));
     }
 }

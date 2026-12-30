@@ -9,6 +9,106 @@ use serde_json::{Value, json};
 
 use crate::{ActionSpec, Connector, IntegrationConfig, IntegrationKind};
 
+fn is_loopback_host(host: &str) -> bool {
+    let h = host.trim().to_ascii_lowercase();
+    let h = h
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(&h);
+    matches!(h, "127.0.0.1" | "localhost" | "::1")
+}
+
+fn extract_host_no_port(host_port: &str) -> &str {
+    if host_port.starts_with('[') {
+        host_port
+            .find(']')
+            .map(|idx| &host_port[..=idx])
+            .unwrap_or(host_port)
+    } else if host_port.eq_ignore_ascii_case("::1") {
+        host_port
+    } else {
+        host_port.split(':').next().unwrap_or(host_port)
+    }
+}
+
+fn authority_is_loopback(authority: &str) -> bool {
+    let host_part = authority
+        .rsplit_once('@')
+        .map(|(_, h)| h)
+        .unwrap_or(authority);
+    let hosts: Vec<&str> = host_part
+        .split(',')
+        .map(str::trim)
+        .filter(|h| !h.is_empty())
+        .collect();
+    !hosts.is_empty()
+        && hosts
+            .iter()
+            .all(|h| is_loopback_host(extract_host_no_port(h)))
+}
+
+fn has_query_param(query: &str, key: &str, accepted_values: &[&str]) -> bool {
+    query.split('&').any(|pair| {
+        let Some((k, v)) = pair.split_once('=') else {
+            return false;
+        };
+        k.eq_ignore_ascii_case(key)
+            && accepted_values
+                .iter()
+                .any(|val| v.eq_ignore_ascii_case(val))
+    })
+}
+
+/// Require TLS for non-loopback `mongodb://`, `postgres://`, and `postgresql://` URLs.
+/// `mongodb+srv://` is always TLS-enabled by specification.
+pub fn require_tls_for_remote_url(uri: &str) -> Result<()> {
+    let trimmed = uri.trim();
+    let (without_frag, _) = trimmed.split_once('#').unwrap_or((trimmed, ""));
+    let (before_query, query) = without_frag.split_once('?').unwrap_or((without_frag, ""));
+    let lower = before_query.to_ascii_lowercase();
+
+    if lower.starts_with("mongodb+srv://") {
+        return Ok(());
+    }
+
+    if lower.starts_with("mongodb://") {
+        let rest = &before_query["mongodb://".len()..];
+        let (authority, _) = rest.split_once('/').unwrap_or((rest, ""));
+        if authority_is_loopback(authority) {
+            return Ok(());
+        }
+        if has_query_param(query, "tls", &["true"]) || has_query_param(query, "ssl", &["true"]) {
+            return Ok(());
+        }
+        return Err(KaalError::InvalidInput(
+            "remote MongoDB URL must enable TLS (add tls=true or ssl=true, or use mongodb+srv://)"
+                .into(),
+        ));
+    }
+
+    if lower.starts_with("postgres://") || lower.starts_with("postgresql://") {
+        let scheme_len = if lower.starts_with("postgresql://") {
+            "postgresql://".len()
+        } else {
+            "postgres://".len()
+        };
+        let rest = &before_query[scheme_len..];
+        let (authority, _) = rest.split_once('/').unwrap_or((rest, ""));
+        if authority_is_loopback(authority) {
+            return Ok(());
+        }
+        if has_query_param(query, "sslmode", &["require", "verify-ca", "verify-full"]) {
+            return Ok(());
+        }
+        return Err(KaalError::InvalidInput(
+            "remote PostgreSQL URL must require TLS (add sslmode=require, verify-ca, or verify-full)"
+                .into(),
+        ));
+    }
+
+    Ok(())
+}
+
 pub struct PostgresConnector {
     name: String,
     connection_string: SecretString,
@@ -17,6 +117,7 @@ pub struct PostgresConnector {
 
 impl PostgresConnector {
     pub fn new(config: &IntegrationConfig, connection_string: SecretString) -> Result<Self> {
+        require_tls_for_remote_url(connection_string.expose())?;
         Ok(Self {
             name: config.name.clone(),
             connection_string,
@@ -201,6 +302,7 @@ pub struct MongoConnector {
 
 impl MongoConnector {
     pub fn new(config: &IntegrationConfig, uri: SecretString) -> Result<Self> {
+        require_tls_for_remote_url(uri.expose())?;
         Ok(Self {
             name: config.name.clone(),
             uri,
@@ -356,20 +458,74 @@ mod tests {
     #[test]
     fn postgres_connector_requires_a_database_setting() {
         let mut config = IntegrationConfig::new(IntegrationKind::MongoDb, "Mongo");
-        assert!(MongoConnector::new(&config, SecretString::new("mongodb://x")).is_err());
+        assert!(MongoConnector::new(&config, SecretString::new("mongodb://localhost")).is_err());
         config.settings.insert("database".into(), "kaal".into());
-        assert!(MongoConnector::new(&config, SecretString::new("mongodb://x")).is_ok());
+        assert!(MongoConnector::new(&config, SecretString::new("mongodb://localhost")).is_ok());
     }
 
     #[tokio::test]
     async fn postgres_rejects_writes_before_connecting() {
         let config = IntegrationConfig::new(IntegrationKind::PostgreSql, "PG");
         let connector =
-            PostgresConnector::new(&config, SecretString::new("postgres://nowhere")).unwrap();
+            PostgresConnector::new(&config, SecretString::new("postgres://127.0.0.1")).unwrap();
         let error = connector
             .execute("query", json!({"sql": "DELETE FROM t"}))
             .await
             .unwrap_err();
         assert!(matches!(error, KaalError::Blocked(_)));
+    }
+
+    #[test]
+    fn require_tls_rejects_remote_plaintext() {
+        assert!(matches!(
+            require_tls_for_remote_url("mongodb://db.example.com:27017/app"),
+            Err(KaalError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            require_tls_for_remote_url("mongodb://user:pass@127.0.0.1:27017,db.example.com/app"),
+            Err(KaalError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            require_tls_for_remote_url("postgres://user:pass@db.example.com:5432/app"),
+            Err(KaalError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            require_tls_for_remote_url("postgresql://db.example.com/app?sslmode=disable"),
+            Err(KaalError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            require_tls_for_remote_url("postgresql://db.example.com/app?sslmode=prefer"),
+            Err(KaalError::InvalidInput(_))
+        ));
+    }
+
+    #[test]
+    fn require_tls_accepts_remote_tls_srv_and_loopback() {
+        // mongodb+srv:// is always TLS
+        assert!(
+            require_tls_for_remote_url("mongodb+srv://cluster0.example.mongodb.net/app").is_ok()
+        );
+        // Remote MongoDB with TLS/SSL query param (case-insensitive)
+        assert!(require_tls_for_remote_url("mongodb://db.example.com:27017/app?tls=true").is_ok());
+        assert!(require_tls_for_remote_url("mongodb://db.example.com/app?SSL=TRUE&w=1").is_ok());
+        // Remote Postgres with required sslmode (case-insensitive)
+        assert!(
+            require_tls_for_remote_url("postgres://db.example.com/app?sslmode=require").is_ok()
+        );
+        assert!(
+            require_tls_for_remote_url("postgresql://db.example.com/app?SSLMODE=VERIFY-CA").is_ok()
+        );
+        assert!(
+            require_tls_for_remote_url("postgresql://db.example.com/app?sslmode=verify-full")
+                .is_ok()
+        );
+        // Loopback plaintext allowed
+        assert!(require_tls_for_remote_url("mongodb://127.0.0.1:27017/app").is_ok());
+        assert!(require_tls_for_remote_url("mongodb://localhost/app").is_ok());
+        assert!(require_tls_for_remote_url("mongodb://[::1]:27017/app").is_ok());
+        assert!(require_tls_for_remote_url("postgres://user:pass@localhost:5432/app").is_ok());
+        assert!(require_tls_for_remote_url("postgresql://127.0.0.1:5432/app").is_ok());
+        assert!(require_tls_for_remote_url("postgres://[::1]:5432/app").is_ok());
+        assert!(require_tls_for_remote_url("postgres://::1/app").is_ok());
     }
 }

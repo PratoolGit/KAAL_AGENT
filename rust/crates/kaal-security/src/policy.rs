@@ -315,6 +315,7 @@ impl PermissionPolicy {
         risk: RiskLevel,
         arguments: &Value,
     ) -> Verdict {
+        let app_launch_subject: String;
         let subject = match category {
             PermissionCategory::Shell => arguments
                 .get("command")
@@ -322,6 +323,43 @@ impl PermissionPolicy {
                 .unwrap_or(tool),
             PermissionCategory::FileModify | PermissionCategory::ReadOnly => arguments
                 .get("path")
+                .and_then(|v| v.as_str())
+                .unwrap_or(tool),
+            PermissionCategory::AppLaunch => {
+                if let Some(target) = arguments.get("target").and_then(|v| v.as_str()) {
+                    let extra_args = arguments.get("args").and_then(|v| match v {
+                        Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
+                        Value::Array(items) => {
+                            let joined: Vec<&str> = items
+                                .iter()
+                                .filter_map(|item| item.as_str())
+                                .filter(|s| !s.is_empty())
+                                .collect();
+                            if joined.is_empty() {
+                                None
+                            } else {
+                                Some(joined.join(" "))
+                            }
+                        }
+                        _ => None,
+                    });
+                    app_launch_subject = match extra_args {
+                        Some(args) => format!("{target} {args}"),
+                        None => target.to_string(),
+                    };
+                    &app_launch_subject
+                } else {
+                    tool
+                }
+            }
+            PermissionCategory::InputControl => arguments
+                .get("keys")
+                .and_then(|v| v.as_str())
+                .or_else(|| arguments.get("text").and_then(|v| v.as_str()))
+                .or_else(|| arguments.get("name").and_then(|v| v.as_str()))
+                .unwrap_or(tool),
+            PermissionCategory::Browser => arguments
+                .get("url")
                 .and_then(|v| v.as_str())
                 .unwrap_or(tool),
             _ => tool,
@@ -535,6 +573,135 @@ mod tests {
             registry
                 .approve(&request.id.to_string(), "shell.exec", &args)
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn argument_scoped_deny_rules_for_app_launch_input_and_browser() {
+        let policy = PermissionPolicy::new(
+            vec![
+                PermissionRule::new(
+                    PermissionCategory::AppLaunch,
+                    "*powershell*-encodedcommand*",
+                    PermissionDecision::Deny,
+                ),
+                PermissionRule::new(
+                    PermissionCategory::AppLaunch,
+                    "*regedit*",
+                    PermissionDecision::Deny,
+                ),
+                PermissionRule::new(
+                    PermissionCategory::InputControl,
+                    "*ctrl+alt+del*",
+                    PermissionDecision::Deny,
+                ),
+                PermissionRule::new(
+                    PermissionCategory::InputControl,
+                    "*secret-token*",
+                    PermissionDecision::Deny,
+                ),
+                PermissionRule::new(
+                    PermissionCategory::InputControl,
+                    "*danger_btn*",
+                    PermissionDecision::Deny,
+                ),
+                PermissionRule::new(
+                    PermissionCategory::Browser,
+                    "https://evil.example/*",
+                    PermissionDecision::Deny,
+                ),
+            ],
+            3,
+        );
+
+        // AppLaunch: target only and target + args joined
+        assert!(matches!(
+            policy.evaluate_tool(
+                "app.launch",
+                PermissionCategory::AppLaunch,
+                RiskLevel::Medium,
+                &json!({"target": "regedit.exe"}),
+            ),
+            Verdict::Deny { .. }
+        ));
+        assert!(matches!(
+            policy.evaluate_tool(
+                "app.launch",
+                PermissionCategory::AppLaunch,
+                RiskLevel::Medium,
+                &json!({"target": "powershell.exe", "args": ["-EncodedCommand", "AAAA"]}),
+            ),
+            Verdict::Deny { .. }
+        ));
+        assert!(
+            policy
+                .evaluate_tool(
+                    "app.launch",
+                    PermissionCategory::AppLaunch,
+                    RiskLevel::Medium,
+                    &json!({"target": "notepad.exe"}),
+                )
+                .is_allowed()
+        );
+
+        // InputControl: keys, text, name
+        assert!(matches!(
+            policy.evaluate_tool(
+                "input.hotkey",
+                PermissionCategory::InputControl,
+                RiskLevel::Medium,
+                &json!({"keys": "ctrl+alt+del"}),
+            ),
+            Verdict::Deny { .. }
+        ));
+        assert!(matches!(
+            policy.evaluate_tool(
+                "input.type",
+                PermissionCategory::InputControl,
+                RiskLevel::Medium,
+                &json!({"text": "my secret-token here"}),
+            ),
+            Verdict::Deny { .. }
+        ));
+        assert!(matches!(
+            policy.evaluate_tool(
+                "input.click",
+                PermissionCategory::InputControl,
+                RiskLevel::Medium,
+                &json!({"name": "danger_btn"}),
+            ),
+            Verdict::Deny { .. }
+        ));
+        assert!(
+            policy
+                .evaluate_tool(
+                    "input.type",
+                    PermissionCategory::InputControl,
+                    RiskLevel::Medium,
+                    &json!({"text": "hello world"}),
+                )
+                .is_allowed()
+        );
+
+        // Browser: url
+        assert!(matches!(
+            policy.evaluate_tool(
+                "browser.open",
+                PermissionCategory::Browser,
+                RiskLevel::Medium,
+                &json!({"url": "https://evil.example/payload"}),
+            ),
+            Verdict::Deny { .. }
+        ));
+        assert!(
+            policy
+                .evaluate_tool(
+                    "browser.open",
+                    PermissionCategory::Browser,
+                    RiskLevel::Medium,
+                    &json!({"url": "https://docs.example/guide"}),
+                )
+                .is_allowed()
         );
     }
 }

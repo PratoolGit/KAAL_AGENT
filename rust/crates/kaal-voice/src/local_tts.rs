@@ -149,7 +149,8 @@ async fn run_piper(binary: &Path, model: &Path, text: &str, rate: f32) -> Result
         .arg(&out_wav)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped());
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
 
@@ -234,7 +235,8 @@ async fn run_windows_sapi(text: &str, voice: Option<&str>, rate: f32) -> Result<
     .creation_flags(CREATE_NO_WINDOW)
     .stdin(Stdio::piped())
     .stdout(Stdio::null())
-    .stderr(Stdio::piped());
+    .stderr(Stdio::piped())
+    .kill_on_drop(true);
 
     let mut child = cmd
         .spawn()

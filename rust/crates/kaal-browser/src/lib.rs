@@ -350,15 +350,21 @@ impl BrowserSession {
             .map_err(|e| KaalError::Tool(format!("cannot start {}: {e}", executable.display())))?;
         let mut child_guard = ChildGuard(Some(child));
 
-        let endpoint = format!("http://127.0.0.1:{}/json/version", config.debug_port);
+        let endpoint = format!("http://127.0.0.1:{}/json/list", config.debug_port);
         let mut websocket_url = None;
         for _ in 0..40 {
             if let Ok(response) = http.execute(HttpRequest::get(endpoint.clone())).await {
                 if response.is_success() {
-                    if let Ok(value) = response.json() {
-                        if let Some(url) =
-                            value.get("webSocketDebuggerUrl").and_then(|v| v.as_str())
-                        {
+                    if let Ok(Value::Array(targets)) = response.json() {
+                        if let Some(url) = targets.iter().find_map(|target| {
+                            if target.get("type").and_then(|v| v.as_str()) != Some("page") {
+                                return None;
+                            }
+                            target
+                                .get("webSocketDebuggerUrl")
+                                .and_then(|v| v.as_str())
+                                .filter(|u| !u.is_empty())
+                        }) {
                             websocket_url = Some(url.to_string());
                             break;
                         }
@@ -369,13 +375,13 @@ impl BrowserSession {
         }
         let websocket_url = websocket_url.ok_or_else(|| {
             KaalError::Network(format!(
-                "Chrome started but its debugging endpoint on port {} never answered",
+                "Chrome started but no page debugging target appeared on port {}",
                 config.debug_port
             ))
         })?;
         let connection = CdpConnection::connect(&websocket_url).await?;
-        let _ = connection.call("Page.enable", json!({})).await;
-        let _ = connection.call("Runtime.enable", json!({})).await;
+        connection.call("Page.enable", json!({})).await?;
+        connection.call("Runtime.enable", json!({})).await?;
         Ok(Arc::new(Self {
             config,
             connection,

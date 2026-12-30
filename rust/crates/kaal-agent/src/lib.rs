@@ -22,10 +22,18 @@ use parking_lot::RwLock;
 use tokio_util::sync::CancellationToken;
 
 pub mod chat;
+pub mod progress;
 pub mod prompt;
 pub mod roles;
+pub mod steering;
+pub mod system1;
 
+pub use progress::NoProgressDetector;
 pub use roles::{AgentRole, ROLES, role, scope_registry};
+pub use steering::SteeringController;
+pub use system1::{
+    FastIntent, MediaAction, RouteDecision, ScrollDirection, route_command, should_escalate,
+};
 
 pub use chat::{ChatTurn, ChatTurnResult};
 
@@ -103,6 +111,8 @@ pub struct AgentConfig {
     pub max_tool_retries: u32,
     pub verify_with_model: bool,
     pub memory_token_budget: usize,
+    pub max_no_progress_turns: usize,
+    pub max_duration: Duration,
 }
 
 impl Default for AgentConfig {
@@ -113,6 +123,8 @@ impl Default for AgentConfig {
             max_tool_retries: 1,
             verify_with_model: true,
             memory_token_budget: 1_200,
+            max_no_progress_turns: 3,
+            max_duration: Duration::from_secs(600),
         }
     }
 }
@@ -164,6 +176,7 @@ pub struct AgentRuntime {
     pub memory: Arc<MemoryStore>,
     pub events: Arc<dyn EventSink>,
     pub config: AgentConfig,
+    pub steering: Option<steering::SteeringController>,
 }
 
 impl AgentRuntime {
@@ -191,7 +204,15 @@ impl AgentRuntime {
             memory,
             events,
             config,
+            steering: None,
         }
+    }
+
+    /// Attach a shared [`SteeringController`] for live mid-task steering,
+    /// pause/resume, and takeover coordination.
+    pub fn with_steering(mut self, steering: steering::SteeringController) -> Self {
+        self.steering = Some(steering);
+        self
     }
 
     fn emit(&self, event: KaalEvent) {
@@ -242,10 +263,46 @@ impl AgentRuntime {
         let mut messages = vec![WireMessage::text(Role::User, objective)];
         let mut steps: Vec<TaskStep> = Vec::new();
         let mut final_answer: Option<String> = None;
+        let started_at = tokio::time::Instant::now();
+        let mut no_progress = NoProgressDetector::new(self.config.max_no_progress_turns);
 
         for _ in 0..self.config.max_steps {
             if cancel.is_cancelled() {
                 return self.cancel_task(task).await;
+            }
+            if started_at.elapsed() >= self.config.max_duration {
+                let error = format!(
+                    "task exceeded max duration of {}s",
+                    self.config.max_duration.as_secs()
+                );
+                task.status = TaskStatus::Failed;
+                task.error = Some(error.clone());
+                task.completed_at = Some(chrono::Utc::now());
+                self.save_task(&task).await?;
+                self.db
+                    .log_execution(
+                        "task",
+                        "agent",
+                        "max duration exceeded",
+                        Some(&error),
+                        Some(task.id),
+                        false,
+                    )
+                    .await
+                    .ok();
+                return Ok(RunOutcome::Failed { task, error });
+            }
+            if let Some(steering) = &self.steering {
+                if !steering.wait_if_paused(&cancel).await {
+                    return self.cancel_task(task).await;
+                }
+                let notes = steering.drain_steering();
+                if !notes.is_empty() {
+                    messages.push(WireMessage::text(
+                        Role::User,
+                        format!("[LIVE USER STEERING]: {}", notes.join("\n")),
+                    ));
+                }
             }
             task.status = TaskStatus::Running;
             self.save_task(&task).await?;
@@ -295,6 +352,7 @@ impl AgentRuntime {
                 outcome.tool_calls.clone(),
             ));
 
+            let mut turn_observations = Vec::with_capacity(outcome.tool_calls.len());
             for call in &outcome.tool_calls {
                 if cancel.is_cancelled() {
                     return self.cancel_task(task).await;
@@ -338,12 +396,11 @@ impl AgentRuntime {
                         step.finished_at = Some(chrono::Utc::now());
                         self.db.update_step(&step).await?;
                         self.emit(KaalEvent::StepUpdated { step: step.clone() });
-                        messages.push(WireMessage::tool_result(
-                            call.id.clone(),
-                            format!(
-                                "POLICY BLOCKED: {reason}. Choose a different approach or ask the user."
-                            ),
-                        ));
+                        let msg = format!(
+                            "POLICY BLOCKED: {reason}. Choose a different approach or ask the user."
+                        );
+                        turn_observations.push(msg.clone());
+                        messages.push(WireMessage::tool_result(call.id.clone(), msg));
                         steps.push(step);
                         continue;
                     }
@@ -389,10 +446,9 @@ impl AgentRuntime {
                                 step.finished_at = Some(chrono::Utc::now());
                                 self.db.update_step(&step).await?;
                                 self.emit(KaalEvent::StepUpdated { step: step.clone() });
-                                messages.push(WireMessage::tool_result(
-                                    call.id.clone(),
-                                    "USER DENIED: do not retry this action; ask what to do instead.",
-                                ));
+                                let msg = "USER DENIED: do not retry this action; ask what to do instead.";
+                                turn_observations.push(msg.to_string());
+                                messages.push(WireMessage::tool_result(call.id.clone(), msg));
                                 steps.push(step);
                                 continue;
                             }
@@ -502,6 +558,7 @@ impl AgentRuntime {
                         result.error.clone().unwrap_or_default()
                     )
                 };
+                turn_observations.push(tool_content.clone());
                 messages.push(WireMessage::tool_result(call.id.clone(), tool_content));
                 steps.push(step);
             }
@@ -512,6 +569,32 @@ impl AgentRuntime {
                 .filter(|s| s.status == StepStatus::Succeeded)
                 .count() as u32;
             self.save_task(&task).await?;
+
+            if self.config.max_no_progress_turns > 0 {
+                let observation_hint = turn_observations.join("\n---\n");
+                if no_progress.record_turn(&outcome.tool_calls, &observation_hint) {
+                    let error = format!(
+                        "stopped after {} turns without progress (repeated identical tool calls and observations)",
+                        no_progress.stalled_turns()
+                    );
+                    task.status = TaskStatus::Failed;
+                    task.error = Some(error.clone());
+                    task.completed_at = Some(chrono::Utc::now());
+                    self.save_task(&task).await?;
+                    self.db
+                        .log_execution(
+                            "task",
+                            "agent",
+                            "no progress detected",
+                            Some(&error),
+                            Some(task.id),
+                            false,
+                        )
+                        .await
+                        .ok();
+                    return Ok(RunOutcome::Failed { task, error });
+                }
+            }
         }
 
         let Some(answer) = final_answer else {
@@ -785,6 +868,7 @@ pub struct AgentBuilder {
     memory: Arc<MemoryStore>,
     events: Arc<dyn EventSink>,
     config: AgentConfig,
+    steering: Option<steering::SteeringController>,
 }
 
 impl AgentBuilder {
@@ -810,6 +894,7 @@ impl AgentBuilder {
             memory,
             events: Arc::new(NoopSink),
             config: AgentConfig::default(),
+            steering: None,
         }
     }
 
@@ -820,6 +905,11 @@ impl AgentBuilder {
 
     pub fn config(mut self, config: AgentConfig) -> Self {
         self.config = config;
+        self
+    }
+
+    pub fn steering(mut self, steering: steering::SteeringController) -> Self {
+        self.steering = Some(steering);
         self
     }
 
@@ -835,6 +925,7 @@ impl AgentBuilder {
             memory: self.memory,
             events: self.events,
             config: self.config,
+            steering: self.steering,
         }
     }
 }

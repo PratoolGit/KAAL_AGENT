@@ -23,6 +23,7 @@ use serde_json::json;
 
 pub mod compact;
 pub mod motion;
+pub mod wait;
 #[cfg(windows)]
 pub mod windows;
 
@@ -384,6 +385,29 @@ impl ComputerService {
             RiskLevel::Medium,
             json!({"handle": handle, "name": name}),
             self.backend.uia_invoke(handle, name),
+        )
+        .await
+    }
+
+    pub async fn clipboard_read(&self) -> Result<String> {
+        self.run(
+            "computer.clipboard",
+            PermissionCategory::ReadOnly,
+            RiskLevel::Medium,
+            json!({"action": "read"}),
+            self.backend.clipboard_read(),
+        )
+        .await
+    }
+
+    pub async fn clipboard_write(&self, text: &str) -> Result<()> {
+        let redacted = kaal_core::text::redact_secrets(text);
+        self.run(
+            "computer.clipboard",
+            PermissionCategory::InputControl,
+            RiskLevel::Medium,
+            json!({"action": "write", "length": text.chars().count(), "text": redacted}),
+            self.backend.clipboard_write(text),
         )
         .await
     }
@@ -922,12 +946,10 @@ impl Tool for ClipboardTool {
 
     async fn invoke(&self, _ctx: &ToolContext, call: &ToolCall) -> Result<ToolOutcome> {
         match required_str(call, "action")?.as_str() {
-            "read" => Ok(ToolOutcome::text(
-                self.service.backend.clipboard_read().await?,
-            )),
+            "read" => Ok(ToolOutcome::text(self.service.clipboard_read().await?)),
             "write" => {
                 let text = required_str(call, "text")?;
-                self.service.backend.clipboard_write(&text).await?;
+                self.service.clipboard_write(&text).await?;
                 Ok(ToolOutcome::text("clipboard updated"))
             }
             other => Err(KaalError::InvalidInput(format!(
@@ -1181,5 +1203,69 @@ mod tests {
             &json!({"path": "C:\\Users\\demo\\public\\readme.txt"}),
         );
         assert!(allowed.is_ok());
+    }
+
+    #[tokio::test]
+    async fn clipboard_tool_enforces_policy_and_audits_without_leaking_secrets() {
+        let backend = MockBackend::new();
+        let audit_mem = Arc::new(MemoryAuditLog::new());
+        let audit: SharedAuditLog = audit_mem.clone();
+        let service = Arc::new(ComputerService::new(
+            backend.clone(),
+            Arc::new(UnavailableOcr),
+            Arc::new(RwLock::new(PermissionPolicy::default_for(3))),
+            audit,
+        ));
+        let tool = ClipboardTool {
+            service: service.clone(),
+        };
+        let ctx = context().await;
+
+        let secret = "sk-ant-api03-super-secret-value-123456";
+        let write_call = ToolCall {
+            id: "w1".into(),
+            name: "computer.clipboard".into(),
+            arguments: json!({"action": "write", "text": secret}),
+        };
+        let read_call = ToolCall {
+            id: "r1".into(),
+            name: "computer.clipboard".into(),
+            arguments: json!({"action": "read"}),
+        };
+
+        // Allowed at autonomy 3, audited, and secret never appears in audit log.
+        tool.invoke(&ctx, &write_call).await.unwrap();
+        let read_out = tool.invoke(&ctx, &read_call).await.unwrap();
+        assert_eq!(read_out.content, secret);
+
+        let entries = service.audit.recent(10).await.unwrap();
+        assert_eq!(entries.len(), 2);
+        let serialized = serde_json::to_string(&entries).unwrap();
+        assert!(!serialized.contains(secret));
+
+        // Deny rule on ReadOnly blocks clipboard read.
+        service.policy.write().set_rules(vec![
+            kaal_core::PermissionRule {
+                id: kaal_core::RuleId::new(),
+                category: PermissionCategory::ReadOnly,
+                pattern: "*".into(),
+                decision: kaal_core::PermissionDecision::Deny,
+                note: Some("block clipboard read".into()),
+                created_at: Utc::now(),
+            },
+            kaal_core::PermissionRule {
+                id: kaal_core::RuleId::new(),
+                category: PermissionCategory::InputControl,
+                pattern: "*".into(),
+                decision: kaal_core::PermissionDecision::Deny,
+                note: Some("block clipboard write".into()),
+                created_at: Utc::now(),
+            },
+        ]);
+
+        let err_read = tool.invoke(&ctx, &read_call).await.unwrap_err();
+        assert!(matches!(err_read, KaalError::PermissionDenied(_)));
+        let err_write = tool.invoke(&ctx, &write_call).await.unwrap_err();
+        assert!(matches!(err_write, KaalError::PermissionDenied(_)));
     }
 }

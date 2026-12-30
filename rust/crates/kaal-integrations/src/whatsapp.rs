@@ -54,7 +54,9 @@ impl WhatsAppConnector {
             return Err(KaalError::Auth("unexpected hub.mode".into()));
         }
         match &self.verify_token {
-            Some(expected) if expected == token => Ok(challenge.to_string()),
+            Some(expected) if crypto::constant_time_eq(expected.as_bytes(), token.as_bytes()) => {
+                Ok(challenge.to_string())
+            }
             Some(_) => Err(KaalError::Auth("webhook verify token mismatch".into())),
             None => Err(KaalError::Config(
                 "set `verify_token` in the WhatsApp integration settings".into(),
