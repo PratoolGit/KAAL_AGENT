@@ -1,5 +1,49 @@
 # Changelog
 
+## 0.5.0
+
+### Added — KAAL NOVA Dual-Brain, Companion, Browser & Safety Kernel
+
+- **Safety kernel (`kaal-core`, `kaal-security`, `kaal-memory`, `kaal-api`)**:
+  - SHA-256 hash-chained `FileAuditLog` with `verify_chain()`, redacted `target` & `detail`, `sync_data()` durability, bounded 1 MiB tail reads, and oversized trailing-line protection.
+  - Extended secret redaction for Google API keys, Google OAuth tokens, MongoDB/PostgreSQL URI passwords, JSON token fields (`refresh_token`, `client_secret`, `access_token`), and PEM private key blocks — plus secret redaction on memory ingest (`remember()` & multi-line-safe `extract()`).
+  - Hardened `POST /api/approvals/{id}` with canonical `action_hash` verification (stored + client-supplied), `Deny`-policy re-evaluation, terminal task guards, destructive command defense-in-depth, and single-shot execution.
+  - Loopback IPv6-safe `Host` (DNS rebinding) & `Origin` (CSRF) validation in `authorize()`.
+  - Crash recovery (`recover_unfinished_tasks()` on bootstrap leaves `awaiting_approval` intact and marks orphaned active tasks `failed`).
+  - Live `CancellationToken` tracking and `POST /api/stop` emergency stop wired across the topbar, Command Palette, `Ctrl/Cmd+Shift+Esc`, and Tauri tray menu.
+- **Dual-brain agent & BUA Dive patterns (`kaal-agent`, `kaal-api`)**:
+  - Deterministic zero-LLM **System 1** command router (`system1.rs`) and `POST /api/system1/route`.
+  - **3-turn no-progress detector** (`progress.rs`) and `max_duration` budget in `AgentRuntime::run`.
+  - Live **SteeringController** (`steering.rs`) wired to `POST /api/agent/{steer,pause,resume,takeover}` and `GET /api/agent/status`.
+- **Browser Agent & live Chrome CDP verification (`kaal-browser`, `kaal-api`, `kaal-web`)**:
+  - Fixed real Chrome CDP target discovery (`/json/version` → `/json/list` page target and propagated `Page.enable` / `Runtime.enable` errors).
+  - Ephemeral loopback debug port (`0` default + `allocate_loopback_port`), RAII `ChildGuard` orphan cleanup, `validate_url`, tag-breakout-safe `fence_page_snapshot`, `is_consequential_action`, and live headless **Google Chrome 158** E2E test (`tests/chrome_e2e.rs`).
+  - Added **Browser Agent** UI screen (`views/Browser.tsx`) and API routes (`/api/browser/{status,open,close}`).
+- **Computer use foundations (`kaal-computer`, `kaal-web`)**:
+  - Compact UIA tree with stable short IDs & diffing (`compact.rs`), local **96×54 BT.601 luma settle detector** (`motion.rs`), zero-LLM semantic waits (`wait.rs`), and multi-monitor negative-coord DPI helpers.
+  - Argument-scoped policy checks across all `ComputerService::run` call sites and `ClipboardTool` (without leaking clipboard secrets).
+  - Added honest **Computer Use** UI screen (`views/Computer.tsx`) and draggable **Floating Companion** overlay (`components/CompanionOverlay.tsx`).
+- **Voice, MCP, Integrations & Desktop hardening**:
+  - `VoiceSession` `muted` suppression & `turn_id` barge-in invalidation + `docs/nova/VOICE_HARDWARE_TEST.md`.
+  - `CREATE_NO_WINDOW` and `kill_on_drop(true)` across shell, MCP stdio, computer launch, browser headless, whisper.cpp, and Piper/SAPI TTS.
+  - HTTP MCP vaulted `SecretString` Bearer forwarding (both `send_http` and `notify`), canonical `tool_definition_hash`, and `mcp:<server>:<tool>` output fencing.
+  - Argument-scoped `PermissionPolicy` rules for `AppLaunch`, `InputControl`, and `Browser`; remote TLS enforcement for MongoDB/PostgreSQL; constant-time WhatsApp `verify_token`.
+  - `kaal-desktop` single-instance PID lockfile guard (`kaal.lock`), Windows startup error `MessageBox`, and tray **Emergency Stop**.
+- **Blood Gate 1 & Gate 2 (`docs/nova/BLOOD_ASSESSMENT.md`, `rust/blood/kaal_leaf/`)**:
+  - Empirical Gate 1 assessment of `anomalyco/blood` `v0.0.26` (**CONDITIONAL GO**, Linux verified, Windows ABI pending).
+  - Standalone optional Gate 2 package with `kaal_leaf_system1_classify` & `kaal_leaf_secret_scan` (**111 KB** `BLOOD_CPU=x86-64`, 4/4 Blood tests, 54/54 differential parity vectors).
+
+### Fixed — UI/API Contracts & Security Hygiene
+
+- Fixed `Settings.tsx` `routingMode` enum mismatch (`economy` / `quality`), `Tasks.tsx` `step.result`/`succeeded`/`verifying`, `Activity.tsx` outcome classification, `Live.tsx` camelCase `VoiceCapabilities`, `Agents.tsx` all 12 `PermissionCategory` values, and `actionHash` binding on all 4 approval surfaces.
+- Replaced literal synthetic Google API key, OAuth token, and DB credential strings in `kaal-core/src/text.rs` unit tests with dynamically assembled strings to resolve GitHub secret scanning alerts #1 and #2 without weakening test coverage.
+
+### Changed
+
+- Version bumped to `0.5.0` across `rust/Cargo.toml`, `rust/apps/web/package.json`, `rust/apps/web/package-lock.json`, and `rust/apps/desktop/src-tauri/tauri.conf.json`.
+- Cleaned obsolete iteration reports under `docs/design/` (retaining `KAAL-ASSET-LICENSES.md`) and legacy `docs/IMPLEMENTATION_STATUS.md`.
+- Redesigned root `README.md` with badges, download table, Mermaid architecture diagram, honest capability matrix, collapsible quickstart/security sections, and full docs index.
+
 ## 0.4.0
 
 ### Added — UI/UX & Accessibility

@@ -1,219 +1,205 @@
-# KAAL — Personal Intelligence
+<div align="center">
 
-> **Active version (`v0.4.0`):** The primary native desktop workstation (Rust core + Tauri 2 + React 19 + SQLite/FTS5) lives under [`rust/`](rust/README.md). See [`rust/CHANGELOG.md`](rust/CHANGELOG.md), [`rust/PROGRESS.md`](rust/PROGRESS.md), and [`rust/docs/RELEASING.md`](rust/docs/RELEASING.md) for current architecture, features, verified checks, and Windows installer releases. The root TypeScript / Fastify / PGlite workspace below is retained as the earlier alpha prototype.
+<h1>KAAL</h1>
 
-KAAL is a persistent personal AI assistant designed to understand objectives, plan multi-step work, remember useful context, route requests across model providers, and act through explicitly authorized cloud integrations and paired local devices.
+<p><strong>Local-first, permission-bounded personal AI workstation for Windows 11</strong></p>
 
-<aside>
-  **Legacy Alpha · Database Explorer + Node Runtime** — the root TypeScript workspace includes authenticated chat, automatic model routing, PostgreSQL-backed long-term memory, structured plans, an allowlisted built-in tool registry, a durable task worker with checkpoints and recovery, exact-action approvals, official WhatsApp Business webhook intake, and a React control panel. For active development and packaged releases, use [`rust/`](rust/README.md).
-</aside>
+<p>
+  <a href="https://github.com/PratoolGit/KAAL_AGENT/releases/tag/v0.5.0"><img src="https://img.shields.io/badge/release-v0.5.0-6366f1?style=flat-square" alt="Release v0.5.0"></a>
+  <a href="https://github.com/PratoolGit/KAAL_AGENT/actions/workflows/rust-ci.yml"><img src="https://github.com/PratoolGit/KAAL_AGENT/actions/workflows/rust-ci.yml/badge.svg?style=flat-square" alt="Rust CI"></a>
+  <a href="https://github.com/PratoolGit/KAAL_AGENT/actions/workflows/ci.yml"><img src="https://github.com/PratoolGit/KAAL_AGENT/actions/workflows/ci.yml/badge.svg?style=flat-square" alt="KAAL CI"></a>
+  <img src="https://img.shields.io/badge/Rust-1.85%2B-orange?style=flat-square&logo=rust" alt="Rust 1.85+">
+  <img src="https://img.shields.io/badge/Tauri-2.x-24C8DB?style=flat-square&logo=tauri" alt="Tauri 2">
+  <img src="https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react" alt="React 19">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="MIT License"></a>
+</p>
 
-## Product principles
+<p>
+  <a href="#-download-v050">Download</a> ·
+  <a href="#-features">Features</a> ·
+  <a href="#-architecture">Architecture</a> ·
+  <a href="#-quick-start">Quick Start</a> ·
+  <a href="#-safety--security">Safety</a> ·
+  <a href="#-documentation">Docs</a>
+</p>
 
-- **One identity:** KAAL should feel like the same personal assistant across conversations and devices.
-- **Hybrid by design:** cloud tasks can run independently; local-only actions require a paired device and a specific capability grant.
-- **Automatic intelligence:** the model router selects among configured compatible providers and safely falls back for read-only generation failures.
-- **Long-term memory:** user-controlled, searchable, workspace-scoped, and removable.
-- **Permission-bounded autonomy:** model output never grants itself access. High-impact actions require approval tied to an exact action hash.
-- **Truthful execution:** a plan is not an execution, and an accepted API request is not proof of final completion.
-- **Official integrations:** WhatsApp support uses the official Meta WhatsApp Business Platform only.
+</div>
 
-## Current capabilities
+---
 
-| Capability | Current state |
-|---|---|
-| KAAL identity and chat | Implemented; API-token bootstrap authentication |
-| Automatic model routing | Implemented for configured OpenAI Chat Completions-compatible endpoints |
-| Gemini, Groq, NVIDIA NIM targets | Configuration examples included; requires valid provider keys and model access |
-| Provider fallback | Implemented for failed model-generation requests; no external action retry |
-| Long-term memory | PostgreSQL create, search, list, and delete; injected into chat context |
-| Task planning | Objective-aware memory retrieval, independent plan review, validated tool inputs, dependencies, risk labels, and approvals |
-| Agent execution engine | Durable database worker, leases, checkpoints, task events, pause/resume/cancel, safe retries |
-| Built-in tools | Memory/task tools, Gmail, Calendar, and scoped read-only Google Drive file search |
-| Google Workspace | OAuth 2.0 + PKCE, encrypted refresh tokens, Gmail, Calendar, and limited Drive file search |
-| Approval foundation | Pending approval records; approval bound to the exact proposed action hash |
-| WhatsApp Business | Meta webhook verification, HMAC validation, idempotent inbox, background reply worker |
-| Windows companion pairing | One-time pairing code, device token hashing, scoped capability grants, heartbeat, revoke |
-| Cloud browser execution | Planned; not enabled in this foundation build |
-| Windows local execution | Pairing protocol and policy groundwork only; action runtime is planned |
-| Cloud database connections | MongoDB Atlas plus managed PostgreSQL providers; encrypted credentials, owner-approved dataset discovery, bounded read-only previews and agent tools |
-| Native Windows desktop | Tauri 2 NSIS `.exe` installer pipeline bundling Node, local database, API, worker and web UI; Authenticode signing is conditional on a publisher certificate |
-| Google OAuth for Workspace | Implemented for Gmail/Calendar/Drive file permission; API-token remains the KAAL app login bootstrap |
-| Android client | Planned |
-| Voice | Planned |
-| Plugins / MCP / skills runtime | Planned |
+KAAL is a native desktop AI assistant built in **Rust + Tauri 2 + React 19 + SQLite (WAL + FTS5)** under [`rust/`](rust/README.md). It plans, executes tools, remembers, speaks, drives a dedicated Chromium profile over CDP, compacts Windows UI Automation trees, talks to MCP servers, connects external accounts, and runs inside a strict safety kernel with tamper-evident audit logging and instant stop controls.
 
-## Technology
+> **Honest status note:** KAAL `v0.5.0` ships verified safety-kernel, dual-brain routing/steering, browser CDP (verified end-to-end against Chrome 158), UI/companion, and pure-Rust desktop foundations (**491 automated tests passing**). Physical Windows hardware checks (UIA/WGC/DPI acceptance runs, mic/speaker voice tests), live third-party OAuth accounts, and Authenticode code signing remain tracked honestly in [`docs/nova/STATE.md`](docs/nova/STATE.md).
 
-- Node.js 22.12+
-- TypeScript
-- Fastify 5
-- PGlite for the local profile; PostgreSQL for hosted/multi-user deployments
-- React + Vite
-- Shared contracts and a backend permission policy package
+---
 
-Docker, Redis, and Ollama are not mandatory dependencies.
+## Download (`v0.5.0`)
 
-## Quick start
+Installers are built on clean `windows-latest` runners via GitHub Actions ([`rust-windows-build.yml`](.github/workflows/rust-windows-build.yml)):
 
-KAAL includes a fast first-run path and an all-in-one local profile. You do not need to install PostgreSQL for the single-user local version.
-
-### Windows — one-click launch
-
-1. Install Node.js 22.12 or newer once.
-2. Double-click `Start-KAAL.bat`.
-3. On the first run, KAAL installs its npm dependencies, generates local security keys, and offers an optional Groq API-key prompt.
-4. KAAL starts its embedded database, API, worker, and web UI, then opens your browser.
-
-You can install the opened KAAL web app as a standalone desktop window using Chrome or Edge's **Install app** option. The current desktop experience is an installable PWA shell running the local services; a bundled native MSI/EXE installer and background Windows service are future work.
-
-### Native Windows desktop installer
-
-The native Tauri installer is built by [KAAL Windows Installer](.github/workflows/windows-installer.yml). The workflow uploads an artifact named `KAAL-Windows-Installer` after a successful build. The installer bundles Node.js and KAAL's local runtime, so the installed desktop app does not need a separate Node.js or PostgreSQL installation.
-
-The workflow signs the NSIS executable only when the repository has a valid code-signing PFX configured. See [Windows installer and signing](docs/WINDOWS_INSTALLER.md). A build without a publisher certificate is clearly marked as an unsigned preview.
-
-To build locally on Windows with Rust and MSVC Build Tools installed:
-
-```powershell
-npm install
-npm run desktop:build:windows
-```
-
-The generated installer is under `apps/desktop/src-tauri/target/release/bundle/nsis/`.
-
-### Other platforms / manual setup
-
-```bash
-npm install
-npm run setup
-npm run quickstart
-```
-
-Use `npm run setup` for the full provider wizard or `npm run setup:quick` for the fast path. The full wizard supports Groq, Gemini, NVIDIA NIM, and custom OpenAI-compatible models. Provider API keys stay in the ignored server-side `services/api/.env` file. The workspace API token is printed once so you can paste it into the KAAL connection dialog.
-
-The quick launcher starts the persistent embedded PostgreSQL-compatible database, applies migrations, launches the API/worker/web UI, waits for health checks, and opens [http://localhost:5173](http://localhost:5173).
-
-Local data is stored under `data/kaal`. The embedded database is bound to `127.0.0.1`; do not expose its database port to your network.
-
-### Production and multi-user deployments
-
-The embedded database is intended for the single-user local profile. For a hosted or multi-user deployment, keep using a regular PostgreSQL server: set `DATABASE_URL` in `services/api/.env`, run `npm run db:migrate`, then start the API, web app, and worker using the standard commands below. PGlite Socket documents that its connection multiplexer does not guarantee every normal multi-client PostgreSQL use case; the local mode does not replace production PostgreSQL.
-
-Google Workspace, WhatsApp Business, and cloud database links remain optional integrations. Google OAuth and provider/network permissions cannot be bypassed by the local setup wizard. See [Connections Hub](docs/CONNECTORS.md) and [Google Workspace setup](docs/GOOGLE_WORKSPACE.md). See [Quick start and deployment profiles](docs/QUICKSTART.md) for complete setup and migration notes.
-
-### Standard service commands
-
-For an existing external PostgreSQL database, open separate terminals from the repository root:
-
-```bash
-npm run db:migrate
-npm run dev
-npm run dev:web
-npm run dev:worker
-```
-
-The API creates the single-owner bootstrap workspace on startup. `KAAL_API_TOKEN` continues to authenticate the KAAL control panel; Google Workspace OAuth connects Gmail/Calendar data and does not replace KAAL login or add multi-user accounts.
-
-## AI provider configuration
-
-`KAAL_PROVIDERS_JSON` is an array of provider descriptors. The descriptor names an environment variable containing the API key; the secret itself is read only by the backend.
-
-```json
-[
-  {
-    "id": "groq",
-    "name": "Groq",
-    "baseUrl": "https://api.groq.com/openai/v1",
-    "apiKeyEnv": "GROQ_API_KEY",
-    "model": "openai/gpt-oss-120b",
-    "priority": 10,
-    "capabilities": ["text", "json"]
-  }
-]
-```
-
-KAAL uses the OpenAI Chat Completions-compatible interface. Not every provider/model supports every capability. Configure model names that are enabled for your own account. In `auto` mode, configured providers are ordered by priority and capability fit. A provider override can be selected for a single chat/plan request. Provider credentials are not returned by `/api/v1/status`.
-
-## Google Workspace setup
-
-Enable the Gmail API and Google Calendar API in a Google Cloud project. Create an OAuth client of type **Web application** and register the exact value of `KAAL_GOOGLE_REDIRECT_URI` as an authorized redirect URI (local default: `http://localhost:3001/oauth/google/callback`). Configure the OAuth consent screen and add test users while the app is in testing. Set `KAAL_GOOGLE_CLIENT_ID`, `KAAL_GOOGLE_CLIENT_SECRET`, `KAAL_GOOGLE_REDIRECT_URI`, `KAAL_WEB_APP_URL`, and a separate `KAAL_ENCRYPTION_KEY` generated with `openssl rand -base64 32`. Keep the encryption key and OAuth client secret on the API server only.
-
-Connect the account from **Integrations → Google Workspace**. KAAL requests Gmail message read and compose permissions plus read/create access to events on calendars you own. Gmail search and Calendar event listing are read-only. Creating a Gmail draft, sending an email, and creating a Calendar event each require a separate exact-action approval in KAAL. The approval is then queued for the background worker; final results appear in task history. Google OAuth scopes and production verification requirements are documented in [Google Workspace setup](docs/GOOGLE_WORKSPACE.md).
-
-## WhatsApp Business setup
-
-Use Meta's official WhatsApp Business Platform / Cloud API. Configure `KAAL_WHATSAPP_VERIFY_TOKEN`, `KAAL_WHATSAPP_APP_SECRET`, `KAAL_WHATSAPP_ACCESS_TOKEN`, and `KAAL_WHATSAPP_PHONE_NUMBER_ID`. Expose `/webhooks/whatsapp` over HTTPS and set it as the Meta webhook callback for the `messages` field.
-
-Register allowed sender IDs from the Integrations page. The webhook verifies `X-Hub-Signature-256` against the original request bytes, stores inbound text events idempotently, and returns promptly. The worker processes queued events and replies through the official Graph API. Unknown senders are ignored. Review Meta's business onboarding, opt-in, messaging-window, and template requirements before production use.
-
-## API surface (initial)
-
-All `/api/v1/*` routes require `Authorization: Bearer <KAAL_API_TOKEN>`.
-
-| Method | Route | Purpose |
+| Package | Format | Best for |
 |---|---|---|
-| GET | `/health/live` | Liveness |
-| GET | `/health/ready` | Database readiness |
-| GET | `/api/v1/status` | KAAL identity, providers, capabilities |
-| POST | `/api/v1/chat` | Persistent chat completion |
-| GET | `/api/v1/conversations` | List conversations |
-| GET | `/api/v1/conversations/:id/messages` | Conversation history |
-| POST | `/api/v1/agent/plan` | Create and persist a task plan |
-| GET | `/api/v1/tasks` | List tasks |
-| GET | `/api/v1/tasks/:id` | Task, steps, approvals |
-| GET | `/api/v1/approvals` | Pending approvals |
-| POST | `/api/v1/approvals/:id/decision` | Approve/reject the exact proposed action |
-| GET/POST | `/api/v1/memory` | List/search or create memories |
-| DELETE | `/api/v1/memory/:id` | Delete a memory |
-| GET | `/api/v1/integrations` | Integration/provider status |
-| GET/POST | `/api/v1/connections` | List saved cloud connections / verify and save a new database URI |
-| GET | `/api/v1/connections/providers` | Supported cloud database connection providers |
-| GET | `/api/v1/connections/:id/datasets` | Discover tables/views or MongoDB collections and show current grants |
-| POST/DELETE | `/api/v1/connections/:id/datasets/grants` | Grant or revoke a dataset's read-only permission |
-| GET | `/api/v1/connections/:id/datasets/grants/:grantId/preview` | Preview up to 50 rows/documents from a granted dataset |
-| GET | `/api/v1/database/access` | List datasets currently approved for KAAL agent access |
-| GET | `/api/v1/database/access/:grantId/preview` | Agent-facing bounded preview for one granted dataset |
-| GET | `/api/v1/google/status` | Connected Google account and granted scopes |
-| POST | `/api/v1/google/connect` | Generate one-time OAuth authorization URL |
-| DELETE | `/api/v1/google/connection` | Revoke/clear stored Google credentials |
-| GET/POST | `/api/v1/integrations/whatsapp/contacts` | Manage allowed WhatsApp senders |
-| GET/POST | `/api/v1/devices` | List devices / create pairing code |
-| DELETE | `/api/v1/devices/:id` | Revoke a paired device |
-| POST | `/device-pairing/complete` | Complete one-time pairing from a companion |
-| POST | `/device/heartbeat` | Device-token heartbeat |
-| GET/POST | `/webhooks/whatsapp` | Meta verification and webhook intake |
+| [`KAAL_0.5.0_x64-setup.exe`](https://github.com/PratoolGit/KAAL_AGENT/releases/tag/v0.5.0) | NSIS installer | Standard Windows 11 install (current user, no admin required) |
+| [`KAAL_0.5.0_x64_en-US.msi`](https://github.com/PratoolGit/KAAL_AGENT/releases/tag/v0.5.0) | MSI installer | Enterprise / Windows Installer deployments |
+| [`KAAL-Portable-x64.zip`](https://github.com/PratoolGit/KAAL_AGENT/releases/tag/v0.5.0) | Portable archive | Extract and run without installing |
 
-Execution routes include `POST /tasks/:id/run`, `/pause`, `/resume`, `/cancel`, `/retry`, and `GET /tasks/:id/events`. Google OAuth callback is `GET /oauth/google/callback` and uses the short-lived state + PKCE verifier created by the authenticated connect route. The worker must be running for queued task steps to execute.
+> **SmartScreen note:** Windows installers are unsigned unless Authenticode signing secrets are configured, so Windows SmartScreen may show a publisher warning on first run.
 
-## Development commands
+---
+
+## Features
+
+| Area | What KAAL does today | Status |
+|---|---|---|
+| **Dual-Brain Agent** | Deterministic zero-LLM **System 1** command router, **3-turn no-progress detector**, **mid-task steering** (`pause` / `resume` / `takeover` / `steer`), `max_duration` budget, and structured multi-step planning | ✅ Verified (automated) |
+| **Safety Kernel** | SHA-256 **hash-chained audit log** with redacted `target` & `detail`, `action_hash`-bound single-shot approvals, `Deny`-policy re-enforcement, loopback `Host`/`Origin` CSRF & DNS-rebinding defense, crash recovery, and **Emergency Stop** (`POST /api/stop`, topbar button, Command Palette, `Ctrl+Shift+Esc`, tray menu) | ✅ Verified (automated) |
+| **Browser Agent (CDP)** | Dedicated isolated Chromium profile on an ephemeral loopback port, RAII orphan cleanup, strict `validate_url`, tag-breakout-safe `fence_page_snapshot`, consequential action guard, and dedicated **Browser Agent** UI screen | ✅ Verified (live Chrome 158 E2E) |
+| **Floating Companion** | Draggable, non-blocking overlay with live state (`idle` / `thinking` / `acting` / `verifying` / `paused` / `waiting` / `error`), Pause / Resume / Take Over / Stop controls, and live mid-task steering input | ✅ Verified (UI tests) |
+| **Computer Use Foundations** | Compact UIA tree with stable short IDs & diffing (`compact.rs`), local **96×54 BT.601 luma settle detector** (`motion.rs`), zero-LLM semantic waits (`wait.rs`), multi-monitor negative-coord DPI helpers, argument-scoped `ComputerService::run`, and honest **Computer Use** screen | 🧪 Windows hardware pending |
+| **Voice & Live Talk** | Local whisper.cpp & Piper/SAPI TTS with `CREATE_NO_WINDOW` & `kill_on_drop`, OpenAI speech fallback, `VoiceSession` mute & `turn_id` barge-in invalidation, and owner test script ([`VOICE_HARDWARE_TEST.md`](docs/nova/VOICE_HARDWARE_TEST.md)) | 🧪 Hardware pending |
+| **Integrations & MCP** | Google OAuth (loopback PKCE), GitHub, WhatsApp Business (Meta Graph API + constant-time verify), OneDrive, Dropbox, MongoDB/PostgreSQL (remote **TLS enforced**), stdio/HTTP MCP with vaulted Bearer forwarding, canonical `tool_definition_hash`, and `mcp:<server>:<tool>` output fencing | 🧪 Live accounts pending |
+| **Desktop Shell** | Single-instance PID lockfile guard (`kaal.lock` with stale-PID recovery), Windows startup failure notice, tray Show / Emergency Stop / Quit, and full graceful shutdown | ✅ CI compiled & tested (Ubuntu + Windows) |
+| **Blood Gate 2 Leaves** | Standalone optional `rust/blood/kaal_leaf/` package (`kaal_leaf_system1_classify` + `kaal_leaf_secret_scan`), `BLOOD_CPU=x86-64` build (**111 KB**), **54/54** differential parity vectors — zero hard build dependency for Rust users | ✅ Verified (Linux x86-64) |
+
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+  UI["React 19 UI + Companion<br/>(Tauri 2 WebView)"]
+  API["kaal-api<br/>(Loopback Axum + SSE<br/>Token + Host/Origin Guard)"]
+  SYS1["System 1 Router<br/>(Zero-LLM Fast Path)"]
+  CORE["AgentRuntime (System 2)<br/>3-Turn No-Progress + Steering"]
+  SEC["Safety Kernel<br/>Policy · Approvals (action_hash)<br/>Hash-Chained Audit Log"]
+  DB[("SQLite WAL + FTS5<br/>+ OS Credential Vault")]
+  WORKERS["Isolated Tool Workers<br/>Computer · Browser (CDP) · MCP · Voice · Integrations"]
+
+  UI <-->|Bearer Token / SSE| API
+  API --> SYS1
+  API --> CORE
+  CORE --> SEC
+  SEC --> WORKERS
+  CORE --> DB
+  SEC --> DB
+```
+
+### Workspace Layout
+
+- **`rust/crates/`** — 17 focused Rust crates: `kaal-core`, `kaal-security`, `kaal-storage`, `kaal-ai`, `kaal-model-router`, `kaal-memory`, `kaal-tools`, `kaal-agent`, `kaal-voice`, `kaal-computer`, `kaal-browser`, `kaal-mcp`, `kaal-integrations`, `kaal-automation`, `kaal-sync`, `kaal-realtime`, `kaal-updater`
+- **`rust/apps/api/`** — loopback HTTP + SSE server (`kaal-api`)
+- **`rust/apps/desktop/`** — native Tauri 2 shell (`kaal-desktop`)
+- **`rust/apps/web/`** — React 19 + TypeScript + Vite UI (`kaal-web`)
+- **`rust/blood/kaal_leaf/`** — standalone experimental Blood `v0.0.26` Gate 2 leaf package (optional, Rust fallback always default)
+- **`apps/`, `services/`, `packages/`** — retained legacy TypeScript/Fastify/PGlite alpha prototype
+
+---
+
+## Quick Start
+
+### Option 1 — Windows Installer (recommended)
+Download **`KAAL_0.5.0_x64-setup.exe`** from the [Releases page](https://github.com/PratoolGit/KAAL_AGENT/releases/tag/v0.5.0), run it, and follow the onboarding wizard to add your AI model provider key (OpenRouter, OpenAI, Anthropic, Google AI Studio, Groq, NVIDIA NIM, or any local/OpenAI-compatible endpoint).
+
+### Option 2 — Run from Source
+
+<details>
+<summary><strong>Build & test the active Rust + Web workstation</strong></summary>
 
 ```bash
-npm run typecheck
+# 1. Frontend (React 19 + Vite)
+cd rust/apps/web
+npm install
+npx tsc --noEmit
 npm test
 npm run build
+
+# 2. Rust core & API tests
+cd ../..
+cargo fmt --all -- --check
+cargo clippy --workspace --exclude kaal-desktop --all-targets -- -D warnings
+cargo test --workspace --exclude kaal-desktop
 ```
 
-## Built-in execution tools
+> On Windows or Linux with WebKitGTK dev headers installed, drop `--exclude kaal-desktop` to also compile and test the Tauri 2 shell.
 
-The server registry exposes `memory.search`, `memory.save`, `task.list`, Gmail and Calendar tools, read-only `drive.search_files`, plus `database.list_accessible` and `database.preview_dataset` when the owner has granted per-dataset read-only access. Search/list tools are read-only. Draft creation, sending, memory writes, and Calendar writes always require approval. Every model-proposed tool ID and input is validated against the registry; backend permissions and Google connection scopes are checked again at execution time. Unknown tools and unsupported `cloud_browser` / `windows_local` steps remain manual. Database tools accept only an existing grant ID and a bounded preview count; no tool accepts raw SQL or arbitrary MongoDB filters. There is no arbitrary shell, script, browser, or Windows action execution in this release.
+</details>
 
-Task steps are claimed through PostgreSQL row locks and expiring leases. The worker persists step output/checkpoints and a task event timeline. Only idempotent built-in tools can be replayed after an interruption; ambiguous non-idempotent work is marked failed for manual review. Expired approvals block their step and pause the task.
+<details>
+<summary><strong>Optional: Build standalone Blood Gate 2 leaves (Linux x86-64)</strong></summary>
 
-## Security notes
+```bash
+cd rust/blood/kaal_leaf
+blood check
+blood test
+BLOOD_CPU=x86-64 blood build --emit cdylib --emit-header kaal_leaf.h -o /tmp/libkaal_leaf.so --release
+```
 
-- API-token bootstrap is for the current single-owner alpha. Put the API behind TLS before exposing it beyond localhost.
-- Keep provider and WhatsApp credentials in the API process environment or a managed secret store.
-- The UI stores only the KAAL workspace token in session storage, not provider keys.
-- Every memory/task/device query is scoped to the bootstrapped workspace on the server.
-- Device pairing codes are one-time and expire after five minutes; only the capability list authorized when the code is created is transferred to the device.
-- Approval hashes bind decisions to the exact task-step proposal and tool input. Approved registered Google connector actions are queued for the worker; they are not reported complete until Google's API returns success and KAAL stores the result.
-- No unrestricted remote shell is exposed. Local computer execution and isolated cloud browser execution are not implemented yet.
-- Inbound WhatsApp messages are accepted only after webhook signature validation; unknown contacts are ignored.
-- A WhatsApp send timeout is not blindly retried because Meta may already have accepted the request.
+Default KAAL builds **never** require the Blood compiler. See [`docs/nova/BLOOD_ASSESSMENT.md`](docs/nova/BLOOD_ASSESSMENT.md).
 
-See [Security model](docs/SECURITY.md), [Architecture](docs/ARCHITECTURE.md), [Connections Hub](docs/CONNECTORS.md), [Windows installer and signing](docs/WINDOWS_INSTALLER.md), and the source [SRS](docs/SRS.md).
+</details>
 
-## Status and next milestones
+---
 
-See [Implementation status](docs/IMPLEMENTATION_STATUS.md) and [Roadmap](docs/ROADMAP.md). The SRS remains the product source of truth; implementation status is tracked separately and must be evidence-based.
+## Keyboard Shortcuts
+
+| Shortcut | Action |
+|---|---|
+| `Ctrl+K` / `Cmd+K` | Open Command Palette |
+| `Ctrl+Shift+Esc` / `Cmd+Shift+Esc` | **Emergency Stop** (cancels active runs & stops MCP servers) |
+| `Esc` | Close active modal, drawer, or mobile sidebar |
+
+---
+
+## Safety & Security
+
+<details>
+<summary><strong>Expand security architecture summary</strong></summary>
+
+- **Secrets isolation:** OS Credential Manager on Windows (`KAAL/` prefix) or AES-256-GCM vault elsewhere; secrets never enter SQLite, logs, prompts, or frontend state.
+- **Redaction everywhere:** `redact_secrets` strips OpenAI/Anthropic/GitHub/Slack/JWT keys, Google API keys, Google OAuth tokens, MongoDB/PostgreSQL URI passwords, JSON token fields, and PEM private keys across errors, memory ingest, tool outputs, and audit entries (`target` & `detail`).
+- **Tamper-evident audit trail:** `audit.jsonl` is SHA-256 hash-chained with `sync_data()` durability, bounded 1 MiB tail reads, oversized trailing-line protection, and `verify_chain()`.
+- **Approval integrity:** Every approval stores a canonical SHA-256 `action_hash`. Decisions re-verify both stored and client-supplied hashes, re-evaluate `Deny` policy rules, reject terminal tasks, and execute once.
+- **Untrusted content fencing:** Browser snapshots and MCP tool results wrap content in `<untrusted-content>` fences with tag-breakout neutralization (`</untrusted-content` → `<\/untrusted-content`).
+- **Loopback defense:** Per-launch bearer token with constant-time comparison, strict IPv6-safe `Host` (DNS rebinding) and `Origin` (CSRF) validation.
+- **Silent Windows subprocesses:** `CREATE_NO_WINDOW` and `kill_on_drop(true)` across shell, MCP, browser headless, computer launch, whisper.cpp, and TTS spawns.
+- **Database TLS:** Remote MongoDB and PostgreSQL URLs enforce TLS/SSL by default.
+
+</details>
+
+---
+
+## Verification Snapshot (`v0.5.0`)
+
+| Suite | Result |
+|---|---|
+| Rust (`cargo test --workspace --exclude kaal-desktop`) | **436 passed**, 0 failed, 0 ignored (48 suites) |
+| Web (`vitest run`) | **51 passed**, 0 failed (11 files) |
+| Blood (`kaal_leaf`) | **4 passed**, 0 failed + **54/54** differential parity vectors |
+| Live Headless Chrome E2E (`chrome_e2e`) | **Passed** against Google Chrome `158.0.8127.36` |
+| GitHub Actions (`KAAL CI` + `Rust CI`) | **Green** on Ubuntu, Windows (`kaal-desktop`), and Web |
+
+---
+
+## Documentation
+
+<details open>
+<summary><strong>Browse documentation index</strong></summary>
+
+- **Active Rust Workstation (`rust/`)**: [Overview](rust/README.md) · [Changelog](rust/CHANGELOG.md) · [Progress](rust/PROGRESS.md) · [Architecture](rust/docs/ARCHITECTURE.md) · [Building](rust/docs/BUILDING.md) · [Releasing](rust/docs/RELEASING.md) · [Security](rust/docs/SECURITY.md) · [Voice](rust/docs/VOICE.md) · [MCP](rust/docs/MCP.md) · [Integrations](rust/docs/INTEGRATIONS.md) · [Google Account](rust/docs/GOOGLE_ACCOUNT.md) · [Computer Control](rust/docs/COMPUTER_CONTROL.md)
+- **KAAL NOVA Engineering Records (`docs/nova/`)**: [STATE](docs/nova/STATE.md) · [AUDIT](docs/nova/AUDIT.md) · [PLAN](docs/nova/PLAN.md) · [DECISIONS](docs/nova/DECISIONS.md) · [Blood Gate 1 Assessment](docs/nova/BLOOD_ASSESSMENT.md) · [Voice Hardware Test Script](docs/nova/VOICE_HARDWARE_TEST.md)
+- **Asset Licenses**: [KAAL Asset Licenses](docs/design/KAAL-ASSET-LICENSES.md)
+
+</details>
+
+<details>
+<summary><strong>Legacy Alpha Prototype (Node / Fastify / PGlite)</strong></summary>
+
+The root `apps/`, `services/api/`, `packages/`, `scripts/`, and `Start-KAAL.bat` directories hold the earlier TypeScript alpha prototype retained for historical parity and `KAAL CI`. New development and Windows releases happen exclusively in [`rust/`](rust/README.md).
+
+</details>
+
+---
+
+## License
+
+Licensed under the [MIT License](LICENSE) (`Copyright (c) 2026 PratoolGit`).

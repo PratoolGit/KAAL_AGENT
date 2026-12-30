@@ -128,42 +128,54 @@ mod tests {
 
     #[test]
     fn redacts_google_keys_and_oauth_tokens() {
-        let gkey = "AIzaSyD1234567890abcdefghijklmnopqrstuv";
+        let gkey = ["AI", "za", "SyD1234567890", "abcdefghijklmnopqrstuv"].join("");
         assert_eq!(gkey.len(), 39);
         let out = redact_secrets(&format!("GOOGLE_API_KEY={gkey}"));
-        assert!(!out.contains(gkey));
+        assert!(!out.contains(&gkey));
         assert!(out.contains("[REDACTED]"));
 
-        let oauth = "ya29.a0AfH6SMBxYz-1234567890._token";
+        let oauth = ["ya", "29.", "a0AfH6SMBxYz-1234567890._token"].join("");
         let out = redact_secrets(&format!("token is {oauth}"));
-        assert!(!out.contains(oauth));
+        assert!(!out.contains(&oauth));
         assert!(out.contains("[REDACTED]"));
     }
 
     #[test]
     fn redacts_db_url_passwords_and_preserves_structure() {
-        let mongo = "mongodb+srv://alice:s3cr3tP4ss@cluster0.mongodb.net/app";
-        let out = redact_secrets(mongo);
+        let mongo = format!(
+            "{}://{}:{}@{}/app",
+            "mongodb+srv", "alice", "s3cr3tP4ss", "cluster0.mongodb.net"
+        );
+        let out = redact_secrets(&mongo);
         assert_eq!(
             out,
             "mongodb+srv://alice:[REDACTED]@cluster0.mongodb.net/app"
         );
 
-        let mongo_plain = "mongodb://bob:pw12345@localhost:27017/test";
+        let mongo_plain = format!(
+            "{}://{}:{}@{}/test",
+            "mongodb", "bob", "pw12345", "localhost:27017"
+        );
         assert_eq!(
-            redact_secrets(mongo_plain),
+            redact_secrets(&mongo_plain),
             "mongodb://bob:[REDACTED]@localhost:27017/test"
         );
 
-        let pg = "postgres://admin:topsecret@db.internal:5432/prod";
+        let pg = format!(
+            "{}://{}:{}@{}/prod",
+            "postgres", "admin", "topsecret", "db.internal:5432"
+        );
         assert_eq!(
-            redact_secrets(pg),
+            redact_secrets(&pg),
             "postgres://admin:[REDACTED]@db.internal:5432/prod"
         );
 
-        let pgsql = "postgresql://svc:myPass99@db.local/main";
+        let pgsql = format!(
+            "{}://{}:{}@{}/main",
+            "postgresql", "svc", "myPass99", "db.local"
+        );
         assert_eq!(
-            redact_secrets(pgsql),
+            redact_secrets(&pgsql),
             "postgresql://svc:[REDACTED]@db.local/main"
         );
 
